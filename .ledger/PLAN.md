@@ -36,3 +36,10 @@ from the Breadboard root. See [AGENTS.md](../AGENTS.md).
 ## CC-43
 
 - [Release workflows](tasks/current/cc-43-releases.md)
+
+## CC-123
+
+- [OpenAI/Codex upstream plan](plans/cc-123-openai-codex-upstream.md),
+  [ADR-0003 (proposed)](decisions/ADR-0003-codex-chatgpt-upstream.md) and
+  [task](tasks/current/cc-123-openai-codex-upstream.md): Phase 1 findings,
+  awaiting approval before implementation.
