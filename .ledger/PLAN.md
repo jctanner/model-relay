@@ -40,6 +40,6 @@ from the Breadboard root. See [AGENTS.md](../AGENTS.md).
 ## CC-123
 
 - [OpenAI/Codex upstream plan](plans/cc-123-openai-codex-upstream.md),
-  [ADR-0003 (proposed)](decisions/ADR-0003-codex-chatgpt-upstream.md) and
-  [task](tasks/current/cc-123-openai-codex-upstream.md): Phase 1 findings,
-  awaiting approval before implementation.
+  [ADR-0003 (accepted)](decisions/ADR-0003-codex-chatgpt-upstream.md) and
+  [task](tasks/current/cc-123-openai-codex-upstream.md): implemented and
+  synthetic-validated; deployment and live sign-in await jtanner.

@@ -98,9 +98,10 @@
     <form id="account-form">
       <div class="dialog-heading"><div><p class="eyebrow">UPSTREAM ACCOUNT</p><h2 id="account-dialog-title">Add upstream account</h2></div><button class="icon-button" type="button" data-close="account-dialog" aria-label="Close account editor">×</button></div>
       <label>Account ID<input id="account-id" required maxlength="63" pattern="[a-z][a-z0-9\-]*[a-z0-9]|[a-z]" placeholder="team-alpha"></label>
-      <label>Provider<select id="account-provider"><option value="anthropic">Anthropic OAuth</option><option value="enmaas">EnMaaS · personal API token</option><option value="vertex">Google Vertex · service account</option></select></label>
+      <label>Provider<select id="account-provider"><option value="anthropic">Anthropic OAuth</option><option value="enmaas">EnMaaS · personal API token</option><option value="vertex">Google Vertex · service account</option><option value="openai-codex">OpenAI Codex · ChatGPT plan</option></select></label>
       <label>Display name<input id="account-name" required maxlength="200" placeholder="Alpha team subscription"></label>
       <p class="hint">After saving, connect OAuth, enter an EnMaaS token or configure Vertex credentials. Its ID becomes an upstream profile for projects.</p>
+      <p id="account-codex-note" class="hint" hidden>OpenAI Codex accounts use your ChatGPT plan’s Codex usage limits, never API billing. Use them only for your own Codex clients: ChatGPT plans are personal, and sharing one across people is credential sharing.</p>
       <p id="account-form-error" class="form-error" role="alert"></p>
       <div class="dialog-footer"><button class="secondary" type="button" data-close="account-dialog">Cancel</button><button class="primary" type="submit">Save account</button></div>
     </form>
@@ -139,13 +140,13 @@
   </dialog>
 
   <dialog id="login-dialog" class="wide-dialog">
-    <div class="dialog-heading"><div><p class="eyebrow">ANTHROPIC OAUTH</p><h2 id="login-title">Connect account</h2></div><button class="icon-button" type="button" data-close="login-dialog" aria-label="Close account login">×</button></div>
+    <div class="dialog-heading"><div><p id="login-eyebrow" class="eyebrow">ANTHROPIC OAUTH</p><h2 id="login-title">Connect account</h2></div><button class="icon-button" type="button" data-close="login-dialog" aria-label="Close account login">×</button></div>
     <p id="login-state" class="muted" role="status">Starting login…</p>
     <div id="login-instructions" hidden>
-      <ol class="login-steps"><li>Open this link in a browser where you can sign in to the desired Anthropic account.</li><li>Authorize access, then copy the code shown by the provider and paste it below.</li></ol>
+      <ol id="login-steps" class="login-steps"><li>Open this link in a browser where you can sign in to the desired Anthropic account.</li><li>Authorize access, then copy the code shown by the provider and paste it below.</li></ol>
       <label>Authorization link<textarea id="login-url" readonly rows="3" autocomplete="off" spellcheck="false"></textarea></label>
       <div class="secret-actions"><button id="copy-login-url" class="secondary" type="button">Copy link</button><a id="open-login-url" class="button-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open in browser ↗</a></div>
-      <form id="login-form"><label>Authorization code<input id="login-code" type="password" required autocomplete="off" spellcheck="false" maxlength="4096" placeholder="Paste the code from the browser"></label><button id="submit-login-code" class="primary" type="submit">Complete connection</button></form>
+      <form id="login-form"><label><span id="login-code-label">Authorization code</span><input id="login-code" type="password" required autocomplete="off" spellcheck="false" maxlength="4096" placeholder="Paste the code from the browser"></label><button id="submit-login-code" class="primary" type="submit">Complete connection</button></form>
     </div>
     <p id="login-error" class="form-error" role="alert"></p>
     <div class="dialog-footer"><button id="close-login" class="secondary" type="button" data-close="login-dialog">Cancel login</button></div>

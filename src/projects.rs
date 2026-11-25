@@ -445,11 +445,11 @@ impl CredentialInput {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"/@._-".contains(&b))
             })
-            || self.backends.len() > 2
+            || self.backends.len() > 3
             || self
                 .backends
                 .iter()
-                .any(|b| b != "mock" && b != "anthropic")
+                .any(|b| !["mock", "anthropic", "openai"].contains(&b.as_str()))
         {
             return Err(ApiError::bad("Invalid credential grants"));
         }
@@ -978,10 +978,7 @@ async fn auth_status(
     let mut items = Vec::new();
     for profile in config.profiles() {
         if let Some(backend) = crate::routing::backend(&app, &profile) {
-            let state = match &backend {
-                crate::backend::Backend::Mock => json!({"mode":"none","state":"mock"}),
-                crate::backend::Backend::Anthropic(u) => u.credentials.status().await,
-            };
+            let state = backend.status().await;
             items.push(json!({"upstream_profile":profile,"backend":backend.name(),"synthetic":backend.synthetic(),"upstream_auth":state}));
         } else {
             items.push(json!({"upstream_profile":profile,"upstream_auth":{"state":"unavailable"}}));
@@ -998,7 +995,7 @@ async fn auth_status(
     ))
 }
 async fn profiles(State(app): State<App>) -> Json<Value> {
-    let info = |id: &str, b: &crate::backend::Backend| json!({"profile_id":id,"backend":b.name(),"provider":match b {crate::backend::Backend::Mock=>"mock",crate::backend::Backend::Anthropic(u)=>u.provider},"synthetic":b.synthetic(),"auth_mode":match b {crate::backend::Backend::Mock=>"none",crate::backend::Backend::Anthropic(u)=>u.credentials.kind()}});
+    let info = |id: &str, b: &crate::backend::Backend| json!({"profile_id":id,"backend":b.name(),"provider":b.provider(),"synthetic":b.synthetic(),"auth_mode":b.auth_mode()});
     let mut items = vec![info("default", &app.backend)];
     items.extend(app.upstreams.iter().map(|(id, b)| info(id, b)));
     if let Some(manager) = &app.accounts {

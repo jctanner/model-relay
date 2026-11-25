@@ -8,6 +8,8 @@ Upstream accounts can be connected through the web admin console using a
 browser authorization link and pasted code; the relay stores and refreshes
 those accounts independently. The existing host-login profile remains an
 access-only, read-only mirror with refresh owned by the host CLI.
+OpenAI Codex accounts billed to a ChatGPT plan serve Codex CLI clients through a
+`/codex` Responses passthrough; see [upstream accounts](docs/upstream-accounts.md#openai-codex-chatgpt-plan).
 
 ```text
 host Honcho / Procfile.dev (Procfile.oauth adds a host credential watcher)

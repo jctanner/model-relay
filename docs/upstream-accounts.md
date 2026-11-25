@@ -44,6 +44,103 @@ key alone does not verify IAM permissions or model availability.
 Protocol references: [Google service-account OAuth](https://developers.google.com/identity/protocols/oauth2/service-account)
 and [Anthropic's Vertex SDK transport](https://github.com/anthropics/anthropic-sdk-typescript/blob/main/packages/vertex-sdk/src/client.ts).
 
+## OpenAI Codex (ChatGPT plan)
+
+Choose **OpenAI Codex · ChatGPT plan** when adding an account. Codex accounts use
+the signed-in ChatGPT plan's Codex usage limits. They are never billed to the
+OpenAI API: the relay does not request the API key that the Codex CLI's own
+browser login mints, and the credential store has no field for one. Every
+account reports `billing_mode: chatgpt_plan`. See
+[ADR-0003](../.ledger/decisions/ADR-0003-codex-chatgpt-upstream.md).
+
+**Use these accounts only for your own Codex clients.** ChatGPT plans are
+personal; routing other people's relay tokens to one plan is credential sharing.
+The console flags a Codex account that more than one project routes to. The
+integration uses the Codex CLI's public OAuth client and the undocumented
+`chatgpt.com/backend-api/codex` service, so it is experimental and may break or
+be disallowed without notice.
+
+### Connecting
+
+OpenAI accepts only loopback callbacks for this client
+(`http://127.0.0.1:{port}/auth/callback`), so the relay cannot receive the
+callback itself. Instead:
+
+1. Click **Connect**. The relay generates PKCE and state values itself and shows
+   an authorization link with `redirect_uri=http://127.0.0.1:1455/auth/callback`.
+   No helper binary or subprocess is involved.
+2. Open the link and sign in to the ChatGPT account whose plan should be used.
+3. The browser then goes to a `127.0.0.1:1455/auth/callback?code=…&state=…` page
+   that does not load. That is expected. Copy the full address and paste it into
+   **Callback URL**. Treat it as a secret: it contains a one-time code.
+4. The relay checks the state against this login in constant time, then exchanges
+   the code exactly once. A mismatched or malformed paste is rejected without
+   consuming the code. An OpenAI error in the callback ends the login.
+
+The account then shows the ChatGPT email, plan type, account (workspace) ID,
+access expiry and the latest plan usage reported in Codex's `x-codex-*` response
+headers. Creation can include `"allowed_workspace_ids": ["…"]` to restrict sign-in
+to specific ChatGPT workspaces, as Codex's `forced_chatgpt_workspace_id` does.
+FedRAMP ChatGPT accounts are rejected.
+
+Tokens are stored by atomic mode-0600 replacement in
+`/data/oauth-accounts/{id}/codex-credentials.json`. The relay is the only
+refresh owner: refresh tokens rotate and OpenAI rejects reuse, so never import
+the same login into another tool. Access renews five minutes before expiry,
+when tokens are eight days old, and once after an upstream 401. A rejected refresh
+(`invalid_grant`, `refresh_token_expired|reused|invalidated` or 401) shows
+`needs_login`. Transient failures back off for 60 seconds.
+
+### Models and routing
+
+The **Models** editor discovers the account's Codex catalog
+(`GET /backend-api/codex/models?client_version=…`). Discovered models start
+**disabled**; enable the ones to offer. Route them with a project default or
+model overrides (ADR-0002). Tokens need the `openai` backend grant. The console
+adds it automatically when a project routes to a Codex account; reissue older
+tokens. Anthropic Messages and Vertex endpoints never list or serve
+Codex-routed models.
+
+### Codex client configuration
+
+The relay exposes a passthrough Codex surface on the inference listener:
+`POST /codex/responses` (SSE) and `GET /codex/models` (Codex catalog format,
+filtered by routing, project policy and token grants). Configure Codex with a
+custom provider and a relay token:
+
+```toml
+# $CODEX_HOME/config.toml
+model = "gpt-5.5"
+model_provider = "relay"
+
+[model_providers.relay]
+name = "Model Relay"
+base_url = "http://relay.local:8080/codex"
+env_key = "MODEL_RELAY_TOKEN"
+wire_api = "responses"
+```
+
+The request body is forwarded unchanged. Client `Authorization`, cookies and
+unknown headers are dropped. The relay sets its own bearer token and
+`chatgpt-account-id`, and forwards only `accept`, `user-agent`, `originator`,
+`version`, `openai-beta`, `session-id`, `thread-id`, `x-client-request-id`,
+`x-openai-subagent` and `x-codex-*`. Compressed request bodies are refused.
+Responses return `content-type`, `retry-after` and `x-codex-*` headers. Streams use
+an idle read timeout (`SHIM_UPSTREAM_TIMEOUT_SECONDS`) rather than a total timeout,
+because long reasoning turns are normal. Telemetry records `backend: openai` and
+`client_api: codex-responses`. OpenAI's cached input tokens are stored as
+`cache_read_input_tokens`, with `input_tokens` holding the uncached remainder;
+reasoning tokens are recorded as `reasoning_output_tokens`.
+
+| Server setting | Default |
+| --- | --- |
+| `SHIM_CODEX_ISSUER` | `https://auth.openai.com` |
+| `SHIM_CODEX_BASE_URL` | `https://chatgpt.com/backend-api/codex` |
+| `SHIM_CODEX_CLIENT_VERSION` | `0.172.0` (sent as the catalog's `client_version`) |
+
+HTTP endpoints require `SHIM_UPSTREAM_SYNTHETIC=true`. Device-code login is not
+implemented; it remains the documented fallback if loopback paste-back stops working.
+
 ## Browser authorization
 
 1. Add an account ID and display name.
@@ -105,9 +202,11 @@ IDs are immutable, unique across managed and static profiles, and cannot use
 IDs immediately; no restart is required to create, connect, or assign accounts.
 Missing credentials fail closed, without switching a project to another account.
 
-Creation accepts `provider`: `anthropic` (the default), `enmaas`, or `vertex`.
-Browser login applies to Anthropic accounts; Vertex and EnMaaS use their own
-credential editors and never launch the Claude login helper.
+Creation accepts `provider`: `anthropic` (the default), `enmaas`, `vertex` or
+`openai-codex`. Browser login applies to Anthropic accounts (Claude helper) and
+OpenAI Codex accounts (relay-native PKCE; submit the pasted callback URL as `code`).
+Vertex and EnMaaS use their own credential editors and never launch the Claude
+login helper.
 
 ## Anthropic refresh and durable state
 

@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod admin_ui;
 pub mod auth;
 pub mod backend;
+pub mod codex;
 pub mod credentials;
 pub mod logging;
 pub mod mock_adc;
@@ -104,7 +105,13 @@ pub fn inference(app: App) -> Router {
         .route("/v1/models", get(models::list))
         .route("/v1/models/{*id}", get(models::detail))
         .route("/api/hello", axum::routing::head(|| async { StatusCode::NO_CONTENT }))
+        .route("/codex/models", get(codex::models))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
+        // Codex sends whole conversations, including images, on every turn.
+        .route(
+            "/codex/responses",
+            post(codex::responses).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
         .layer(middleware::from_fn(log_rejection))
         .with_state(app)
 }
@@ -309,6 +316,11 @@ async fn execute(
     body: Value,
     spec: InferenceSpec,
 ) -> Result<Response, ApiError> {
+    if matches!(app.backend, backend::Backend::Codex(_)) {
+        return Err(ApiError::bad(
+            "This model is routed to an OpenAI Codex account; use the Codex Responses interface",
+        ));
+    }
     let InferenceSpec {
         model,
         config: model_config,
@@ -360,11 +372,7 @@ async fn execute(
     record.client_api = client_api.into();
     record.backend = app.backend.name().into();
     record.synthetic = app.backend.synthetic();
-    record.upstream_auth = match &app.backend {
-        backend::Backend::Mock => "none",
-        backend::Backend::Anthropic(upstream) => upstream.credentials.kind(),
-    }
-    .into();
+    record.upstream_auth = app.backend.auth_mode().into();
     record.resolved_model = model_config
         .upstream_model
         .as_deref()
@@ -537,10 +545,7 @@ impl Drop for Lifecycle {
 
 async fn auth_status(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     auth::admin(&headers, &app.admin_verifier)?;
-    let mut status = match &app.backend {
-        backend::Backend::Mock => json!({"mode":"none","state":"mock"}),
-        backend::Backend::Anthropic(upstream) => upstream.credentials.status().await,
-    };
+    let mut status = app.backend.status().await;
     if let Some(adc) = &app.mock_adc {
         status["mock_adc"] = adc.status();
     }

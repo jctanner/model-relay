@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed, 2026-11-25. Awaiting jtanner's approval.
+Accepted by jtanner, 2026-11-25 (paste-back method).
 
 ## Context
 

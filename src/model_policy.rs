@@ -253,7 +253,7 @@ async fn access(
         config,
         input
             .backends
-            .unwrap_or_else(|| vec!["mock".into(), "anthropic".into()]),
+            .unwrap_or_else(|| vec!["mock".into(), "anthropic".into(), "openai".into()]),
     )
     .await?;
     let mut ids: std::collections::BTreeSet<String> = context
@@ -385,8 +385,10 @@ async fn refresh(
             "Vertex uses manual model inventory; edit Models to add or enable Claude IDs",
         ));
     }
-    if let Backend::Anthropic(u) = &selected.backend {
-        u.clear_catalog().await;
+    match &selected.backend {
+        Backend::Anthropic(u) => u.clear_catalog().await,
+        Backend::Codex(c) => c.clear_catalog().await,
+        Backend::Mock => {}
     }
     let result = crate::models::catalog(&selected).await;
     // Merge against the latest policy inside the transaction, never a stale editor snapshot.

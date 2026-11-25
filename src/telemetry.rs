@@ -128,6 +128,7 @@ impl Record {
             "output_tokens",
             "cache_creation_input_tokens",
             "cache_read_input_tokens",
+            "reasoning_output_tokens",
         ] {
             if let Some(value) = usage.get(field).and_then(Value::as_u64) {
                 self.usage[field] = value.into();

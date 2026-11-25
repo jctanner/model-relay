@@ -2,9 +2,10 @@
 
 ## Status
 
-Phase 1 (investigation) complete 2026-11-25. Awaiting jtanner's approval of
-this plan and [ADR-0003](../decisions/ADR-0003-codex-chatgpt-upstream.md)
-before implementation. Task: [cc-123](../tasks/current/cc-123-openai-codex-upstream.md).
+Phase 1 (investigation) complete 2026-11-25. jtanner approved the paste-back
+design the same day ([ADR-0003](../decisions/ADR-0003-codex-chatgpt-upstream.md)
+accepted). Phase 2 is implemented and validated against synthetic fixtures. The
+Breadboard deployment and a live sign-in/Codex turn await jtanner. Task: [cc-123](../tasks/current/cc-123-openai-codex-upstream.md).
 
 ## Source findings (openai/codex `06f334aa`, 2026-11-25, `codex-rs/`)
 
@@ -152,6 +153,10 @@ Why not alternatives:
 - Models: policy inventory is fetched from `/codex/models` (Codex catalog) with
   manual entries as a fallback. ADR-0002 overrides route `gpt-*` models to the
   Codex account. `/codex/models` returns the policy-filtered catalog.
+- Implementation note: the Codex surface lives on the client listener as
+  `/codex/responses` and `/codex/models`, so it does not collide with the
+  Anthropic-format `/v1/models`. Codex only fetches a custom provider's catalog
+  over HTTPS or with `model_catalog_url`; otherwise it uses its bundled metadata.
 - Telemetry: parse `response.completed.usage` (`input_tokens`,
   `input_tokens_details.cached_tokens`, `output_tokens`,
   `output_tokens_details.reasoning_tokens`) into existing columns, and record the

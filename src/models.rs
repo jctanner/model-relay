@@ -62,6 +62,8 @@ pub(crate) async fn registry(app: &App) -> Result<auth::Registry, ApiError> {
     crate::projects::registry(app, registry).await
 }
 
+/// Models served by the Anthropic and Vertex interfaces. Codex-routed models are listed
+/// only by `/codex/models`, because these interfaces cannot serve them.
 pub(crate) async fn catalog(app: &App) -> Result<Vec<CatalogModel>, ApiError> {
     if let Some(context) = &app.routing {
         let mut models = std::collections::BTreeMap::new();
@@ -73,7 +75,9 @@ pub(crate) async fn catalog(app: &App) -> Result<Vec<CatalogModel>, ApiError> {
                     "Model upstream profile is unavailable",
                 ));
             };
-            if !context.backends.iter().any(|b| b == backend.name()) {
+            if !context.backends.iter().any(|b| b == backend.name())
+                || matches!(backend, Backend::Codex(_))
+            {
                 continue;
             }
             let mut selected = app.clone();
@@ -97,6 +101,7 @@ pub(crate) async fn catalog(app: &App) -> Result<Vec<CatalogModel>, ApiError> {
     }
     match &app.backend {
         Backend::Anthropic(upstream) => upstream.catalog().await,
+        Backend::Codex(codex) => codex.catalog().await,
         Backend::Mock => {
             let mut models = std::collections::BTreeMap::new();
             for (id, model) in app.models.iter() {

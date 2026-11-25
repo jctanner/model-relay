@@ -2,7 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const API = '/api/private/v1';
-const state = { key: '', session: 0, view: 'telemetry', projects: [], profiles: [], accounts: [], loginAvailable: false, managementEnabled: false, editingAccount: null, login: null, loginTimer: null, tokens: [], telemetryKeys: [], requests: [], aggregate: null, cursor: null, query: '', telemetryLoad: 0, tokenLoad: 0, scopeLoad: 0, editingProject: null, editingToken: null, tokenFormProject: '', secretID: '', confirmation: null, requestID: '', events: [], eventCursor: null };
+const state = { key: '', session: 0, view: 'telemetry', projects: [], profiles: [], accounts: [], loginAvailable: false, codexLoginAvailable: false, managementEnabled: false, editingAccount: null, login: null, loginTimer: null, tokens: [], telemetryKeys: [], requests: [], aggregate: null, cursor: null, query: '', telemetryLoad: 0, tokenLoad: 0, scopeLoad: 0, editingProject: null, editingToken: null, tokenFormProject: '', secretID: '', confirmation: null, requestID: '', events: [], eventCursor: null };
 const number = value => Number(value || 0).toLocaleString();
 const time = value => value ? new Date(value).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 const text = (id, value) => { $(id).textContent = value; };
@@ -148,7 +148,7 @@ function renderHealth(health) {
 
 async function workspace() {
   const [projects, profiles, health, accounts] = await Promise.all([collection('/projects'), api('/upstream-profiles'), api('/health'), api('/upstream-accounts')]);
-  state.projects = projects; state.profiles = profiles.items; state.accounts = accounts.items; state.loginAvailable = accounts.login_available; state.managementEnabled = accounts.management_enabled;
+  state.projects = projects; state.profiles = profiles.items; state.accounts = accounts.items; state.loginAvailable = accounts.login_available; state.codexLoginAvailable = !!accounts.codex_login_available; state.managementEnabled = accounts.management_enabled;
   const options = projects.map(project => ({ value: project.project_id, label: `${project.display_name}${project.enabled ? '' : ' · disabled'}` }));
   selectOptions('token-project', options);
   selectOptions('project-profile', state.profiles.map(profile => ({ value: profile.profile_id, label: `${profile.profile_id} · ${profile.auth_mode}` })));
@@ -267,7 +267,7 @@ const accountPath = id => `/upstream-accounts/${encodeURIComponent(id)}`;
 
 function renderAccounts() {
   $('add-account').disabled = !state.managementEnabled;
-  text('accounts-note', state.loginAvailable ? `${number(state.accounts.length)} accounts · Browser login ready` : 'Claude login helper unavailable');
+  text('accounts-note', `${number(state.accounts.length)} accounts · ${state.loginAvailable ? 'Claude browser login ready' : 'Claude login helper unavailable'}${state.codexLoginAvailable ? ' · Codex login ready' : ''}`);
   $('account-rows').replaceChildren();
   if (!state.accounts.length) emptyRow('account-rows', 7, 'Add an upstream account, then connect it using your browser.');
   for (const account of state.accounts) {
@@ -278,6 +278,10 @@ function renderAccounts() {
       if (account.provider === 'vertex') {
         actions.append(button('Vertex credentials', () => vertexAccountEditor(account)), button('Rename', () => accountEditor(account)));
         if (auth.configured) actions.append(button('Refresh access', async () => { await api(accountPath(account.account_id) + '/refresh', 'POST'); await workspace(); notice('Google access refreshed.'); }));
+      } else if (account.provider === 'openai-codex') {
+        const connect = button(active ? 'Continue login' : auth.state === 'ready' ? 'Reconnect' : 'Connect', () => connectAccount(account));
+        connect.disabled = !state.codexLoginAvailable; actions.append(connect, button('Rename', () => accountEditor(account)));
+        if (auth.state === 'ready' || auth.state === 'refresh_pending') actions.append(button('Refresh access', async () => { await api(accountPath(account.account_id) + '/refresh', 'POST'); await workspace(); notice('ChatGPT access refreshed.'); }));
       } else if (account.provider === 'enmaas') { actions.append(button(auth.state === 'ready' ? 'Rotate token' : 'Set token', () => tokenAccountEditor(account)), button('Rename', () => accountEditor(account))); } else {
       const connect = button(active ? 'Continue login' : auth.state === 'ready' ? 'Reconnect' : 'Connect', () => connectAccount(account));
       connect.disabled = !state.loginAvailable; actions.append(connect, button('Rename', () => accountEditor(account)));
@@ -289,9 +293,17 @@ function renderAccounts() {
     } else actions.append(element('span', 'Server configured', 'hint'));
     const label = active ? 'Login in progress' : auth.state === 'ready' ? 'Connected' : 'Needs connection';
     actions.append(button('Models', () => modelsEditor(account.profile_id)));
-    const source = account.provider === 'vertex' ? `Vertex · ${auth.project_id || 'not configured'}${auth.region ? ' · ' + auth.region : ''}` : account.managed ? 'Relay managed' : 'Server configured';
-    const provider = { anthropic: 'Anthropic OAuth', enmaas: 'EnMaaS', vertex: 'Google Vertex' }[account.provider] || account.provider || 'Unknown provider';
-    row.append(cell(lines(account.display_name, account.account_id)), cell(badge(provider)), cell(badge(source)), cell(lines('', auth.last_error || auth.error ? 'Reconnect required or refresh unavailable' : ''), badge(label, active ? 'warn' : auth.state === 'ready' ? 'good' : 'warn')), cell(time(auth.expires_at)), cell(lines(number(assigned.length), assigned.map(project => project.project_id).join(', '))), cell(actions));
+    const codex = account.provider === 'openai-codex';
+    const source = account.provider === 'vertex' ? `Vertex · ${auth.project_id || 'not configured'}${auth.region ? ' · ' + auth.region : ''}` : codex ? 'ChatGPT plan billing' : account.managed ? 'Relay managed' : 'Server configured';
+    const provider = { anthropic: 'Anthropic OAuth', enmaas: 'EnMaaS', vertex: 'Google Vertex', 'openai-codex': 'OpenAI Codex' }[account.provider] || account.provider || 'Unknown provider';
+    const sourceCell = cell(badge(source));
+    if (codex) {
+      const identity = auth.identity || {}; const limits = auth.rate_limits || {};
+      const usage = ['primary', 'secondary'].map(window => limits[`x-codex-${window}-used-percent`] !== undefined ? `${window} ${limits[`x-codex-${window}-used-percent`]}% used` : null).filter(Boolean).join(' · ');
+      sourceCell.append(lines([identity.email, identity.plan_type && `${identity.plan_type} plan`].filter(Boolean).join(' · '), [identity.chatgpt_account_id && `Workspace ${identity.chatgpt_account_id}`, usage].filter(Boolean).join(' · ')));
+      if (assigned.length > 1) sourceCell.append(badge(`Shared by ${assigned.length} projects`, 'warn'));
+    }
+    row.append(cell(lines(account.display_name, account.account_id)), cell(badge(provider)), sourceCell, cell(lines('', auth.last_error || auth.error ? 'Reconnect required or refresh unavailable' : ''), badge(label, active ? 'warn' : auth.state === 'ready' ? 'good' : 'warn')), cell(time(auth.expires_at)), cell(lines(number(assigned.length), assigned.map(project => project.project_id).join(', '))), cell(actions));
     $('account-rows').append(row);
   }
 }
@@ -301,6 +313,7 @@ function accountEditor(account = null) {
   text('account-dialog-title', account ? 'Rename upstream account' : 'Add upstream account');
   $('account-id').disabled = !!account; $('account-id').value = account?.account_id || ''; $('account-name').value = account?.display_name || '';
   $('account-provider').value = account?.provider || 'anthropic'; $('account-provider').disabled = !!account;
+  $('account-codex-note').hidden = $('account-provider').value !== 'openai-codex';
   $('account-dialog').showModal();
 }
 
@@ -310,7 +323,8 @@ async function saveAccount() {
   const added = !state.editingAccount; $('account-dialog').close(); await workspace();
   if (added && $('account-provider').value === 'enmaas') tokenAccountEditor(state.accounts.find(account => account.account_id === id));
   else if (added && $('account-provider').value === 'vertex') vertexAccountEditor(state.accounts.find(account => account.account_id === id));
-  else if (added && state.loginAvailable) await connectAccount(state.accounts.find(account => account.account_id === id));
+  else if (added && $('account-provider').value === 'openai-codex' && state.codexLoginAvailable) await connectAccount(state.accounts.find(account => account.account_id === id));
+  else if (added && $('account-provider').value === 'anthropic' && state.loginAvailable) await connectAccount(state.accounts.find(account => account.account_id === id));
   else notice('Upstream account saved.');
 }
 
@@ -325,6 +339,18 @@ function clearLogin(cancel = false) {
 
 async function connectAccount(account) {
   clearLogin(true); const session = state.session;
+  const codex = account.provider === 'openai-codex';
+  text('login-eyebrow', codex ? 'OPENAI CODEX · CHATGPT PLAN' : 'ANTHROPIC OAUTH');
+  text('login-code-label', codex ? 'Callback URL' : 'Authorization code');
+  $('login-code').placeholder = codex ? 'http://127.0.0.1:1455/auth/callback?code=…' : 'Paste the code from the browser';
+  $('login-steps').replaceChildren(...(codex ? [
+    'Open this link in a browser where you can sign in to the ChatGPT account whose plan should be used.',
+    'After sign-in the browser goes to a 127.0.0.1:1455 page that does not load. That is expected.',
+    'Copy the full address from the browser’s address bar and paste it below. It is a one-time secret: paste it only here.',
+  ] : [
+    'Open this link in a browser where you can sign in to the desired Anthropic account.',
+    'Authorize access, then copy the code shown by the provider and paste it below.',
+  ]).map(step => element('li', step)));
   text('login-title', `Connect ${account.display_name}`); text('login-state', 'Starting login…'); text('login-error', ''); text('close-login', 'Cancel login');
   $('login-dialog').showModal();
   // Track initialization too, so closing the dialog cancels a late POST response.
@@ -427,7 +453,7 @@ function projectProfiles(project) {
   return routingProfiles(projectRouting(project)).map(id => state.profiles.find(p => p.profile_id === id)).filter(Boolean);
 }
 function providerName(project) {
-  return projectProfiles(project).map(profile => profile.provider === 'enmaas' ? 'EnMaaS' : profile.provider === 'vertex' ? 'Vertex' : profile.backend === 'mock' ? 'Development simulator' : 'Anthropic').filter((name, i, all) => all.indexOf(name) === i).join(' + ') || 'No available upstream';
+  return projectProfiles(project).map(profile => profile.provider === 'enmaas' ? 'EnMaaS' : profile.provider === 'vertex' ? 'Vertex' : profile.provider === 'openai-codex' ? 'OpenAI Codex' : profile.backend === 'mock' ? 'Development simulator' : 'Anthropic').filter((name, i, all) => all.indexOf(name) === i).join(' + ') || 'No available upstream';
 }
 
 function tokenAuthFlow(vertex) {
@@ -813,3 +839,4 @@ async function projectModelPreview() {
   text('project-model-effective', result.items.map(m => `${m.id} → ${m.upstream_profile || 'unrouted'}: ${m.reason || 'policy permits'}`).join('\n'));
 }
 for (const id of ['project-model-mode', 'project-model-allowed', 'project-model-blocked']) $(id).addEventListener('change', () => task(null, projectModelPreview, 'project-form-error'));
+$('account-provider').addEventListener('change', () => { $('account-codex-note').hidden = $('account-provider').value !== 'openai-codex'; });

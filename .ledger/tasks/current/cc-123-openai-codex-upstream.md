@@ -2,9 +2,11 @@
 
 ## Status
 
-Phase 1 complete 2026-11-25: source review and unauthenticated redirect_uri
-probes. Plan and ADR-0003 draft reported to jtanner; no implementation yet.
-See [plan](../../plans/cc-123-openai-codex-upstream.md).
+Phase 2 implemented on `feat/cc-123-codex-upstream` 2026-11-25; synthetic
+validation complete. **Pending jtanner:** approval to deploy through Breadboard
+`make host-rebuild-relay`, then a live ChatGPT sign-in (paste-back) and a live
+Codex CLI turn. See [plan](../../plans/cc-123-openai-codex-upstream.md) and
+[ADR-0003](../../decisions/ADR-0003-codex-chatgpt-upstream.md) (accepted).
 
 ## Phase 1 evidence
 
@@ -14,8 +16,47 @@ See [plan](../../plans/cc-123-openai-codex-upstream.md).
   public client ID and PKCE verifiers that were discarded. Results are in the plan.
 - No credentials were read, created or logged. `~/.codex` was not accessed.
 
-## Pending
+## Phase 2 implementation
 
-- jtanner: approve or adjust the design. Optional: one real sign-in using a
-  `127.0.0.1:<non-1455>` URL, only if an auto-capture listener is wanted.
-- Phase 2 per the plan after approval.
+- `src/codex.rs`: relay-native PKCE + state authorize URL (Codex CLI parameters);
+  pasted-callback parser (full URL, query or `code=…&state=…`; strips the
+  life-sciences state suffix; `error=` ends the login); one-time form code
+  exchange; id_token identity, workspace allow-list and FedRAMP refusal;
+  `billing_mode: chatgpt_plan` 0600 store with no API-key field; loads reject any
+  `openai_api_key`. Single-flight JSON refresh with rotation, permanent vs
+  transient classification and 60s backoff. The refresh must keep the same account.
+  Responses passthrough with a header allow-list, a 401 renew-and-resend, SSE
+  usage observation, `x-codex-*` plan-usage capture and the Codex catalog proxy.
+- `Backend::Codex` (`openai` backend grant). Anthropic/Vertex `execute` refuses
+  Codex-routed models; Anthropic catalogs exclude them.
+- Accounts: `openai-codex` provider, `allowed_workspace_ids`, login, cancel,
+  disconnect and delete serialized with the Codex credential gate. Background
+  renewal and refresh endpoint. Inventory seeded empty and configured;
+  discovered models start disabled.
+- Console: provider option with billing/sharing note, Codex connect copy
+  (paste callback URL), identity/plan/usage on the account row, and a
+  "Shared by N projects" warning.
+- Docs: `docs/upstream-accounts.md` (OpenAI Codex section) and README.
+
+## Validation (2026-11-25)
+
+- Host toolchain (cargo 1.99; the pinned 1.90 dev image is absent locally): 47 tests
+  pass, including the new end-to-end synthetic test. That test covers paste-back
+  with PKCE verification, wrong-state and bare-code rejection without consuming
+  the code, replay conflict, identity/billing status, 0600 store without an API key,
+  refresh rotation, disabled-by-default discovery, routing/grants, `/codex/models`
+  filtering, Anthropic surface refusal, compressed-body refusal, 401 renew and
+  resend, header isolation (client auth/cookie/unknown headers dropped,
+  upstream `set-cookie` dropped), telemetry split, no token or prompt material in
+  admin responses, zero API-key exchange requests, reused refresh → `needs_login`,
+  and disconnect. `cargo fmt --check`, `cargo clippy --all-targets -D warnings`,
+  `node --check` and `git diff --check` pass.
+- Local binary smoke (`target/codex-smoke`, synthetic issuer/backend): console
+  API login via callback paste, model discovery/enable, project and token issue,
+  and a **real Codex CLI 0.167.0 `codex exec` turn** with an isolated `CODEX_HOME`
+  custom provider → relay `/codex` → synthetic backend. Upstream saw the relay
+  bearer and `chatgpt-account-id`, no client key; the log contained no token
+  material; the store was 0600 in a 0700 directory.
+- Headless Chromium console check (1400px and 390px): account row identity/plan
+  usage, Codex connect dialog copy and add-account billing note; no JS errors.
+- The pinned 1.90 fmt/test/clippy gate runs in the Breadboard image build.
