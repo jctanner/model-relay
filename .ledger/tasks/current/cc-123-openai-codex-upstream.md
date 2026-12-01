@@ -2,11 +2,17 @@
 
 ## Status
 
-Phase 2 implemented on `feat/cc-123-codex-upstream` 2026-11-25; synthetic
-validation complete. Resumed 2026-11-30: the deploy target is now the
-model-relay-ops VM (CC-127), which runs a published GHCR image by digest.
-**Pending jtanner:** approval to push (PR to main), release tag, VM upgrade,
-then the live ChatGPT sign-in (paste-back) and one live Codex CLI turn. See [plan](../../plans/cc-123-openai-codex-upstream.md) and
+**Live-proven 2026-12-01.** A real ChatGPT sign-in (paste-back) and a real Codex
+CLI turn through model-relay-ops both succeeded. Still pending jtanner: push/PRs
+(merging with CC-127's deploy files) and replacing the VM's local test image with
+a published release.
+
+- [x] Synthetic provider tests, then a live Codex CLI turn through the relay.
+- [ ] Push and PRs to `jctanner/model-relay` (awaiting approval).
+- [ ] Published release on model-relay-ops (ends the local-image exception).
+- [ ] Rotate the relay token that was pasted into the coordination chat.
+
+See [plan](../../plans/cc-123-openai-codex-upstream.md) and
 [ADR-0003](../../decisions/ADR-0003-codex-chatgpt-upstream.md) (accepted).
 
 ## Phase 1 evidence
@@ -113,3 +119,28 @@ then the live ChatGPT sign-in (paste-back) and one live Codex CLI turn. See [pla
   and 390px with no JS errors. Redeployed as release `2026.11.30-cc123-84750e9`
   (local image, exception still in place). The inherit-vs-opt-in default for
   Codex accounts is still an open question for jtanner.
+
+## Live test evidence (2026-12-01, model-relay-ops)
+
+- Client: Codex CLI 0.170.0 on nzxt with an isolated `CODEX_HOME`, custom provider
+  `https://model-relay-ops.tailcb82af.ts.net/codex`, an OpenAI-type relay key and
+  `-m gpt-6-luna`. Output: `pong`, Codex-reported tokens 9,974.
+- Relay record `dbca3257-…`: `backend openai`, `client_api codex-responses`,
+  `upstream_auth chatgpt-oauth`, 200, `completion complete`,
+  `stop_reason completed`, usage input 9,969 / output 5 / cache read 0
+  (= 9,974, matching Codex), first event 638 ms, `synthetic false`.
+- Billing: the credential record is `billing_mode: chatgpt_plan` with no
+  `openai_api_key` field. The logs show no token-exchange or API-key request.
+  The upstream is `chatgpt.com/backend-api/codex`, not `api.openai.com`.
+- No token-like strings (`eyJ…`, relay `shim_…`, `sk-…`) anywhere in the container
+  logs. The credential file is 0600 in 0700 directories.
+- Live bugs found and fixed:
+  - ChatGPT's Codex backend streams with **no Content-Type**: `4969651` treats
+    untyped streaming replies as SSE. The fixture now omits the header.
+  - The test config's `gpt-5.5` is not in the plan's catalog.
+  - `41eda9d`/`3c01542` add a rejection reason and an upstream media-type log.
+- Plan cost: about 8 discarded 200 replies before the fix (probable small plan
+  usage), plus the successful turn. No API billing.
+- VM: release `2026.11.30-cc123-4969651`, local image
+  `localhost/model-relay:cc123-4969651` (**unpublished-image exception still in
+  place**). Earlier local releases and `2026.11.15` (GHCR digest) are kept.
