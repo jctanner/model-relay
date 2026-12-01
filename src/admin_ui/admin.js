@@ -38,7 +38,10 @@ async function api(path, method = 'GET', body) {
   catch (_) { throw new Error('Could not reach the relay. Check the connection and try again.'); }
   if (session !== state.session) throw new Error('Connection closed.');
   if (response.status === 401) { disconnect(); throw new Error('The admin key was rejected. Enter a valid key to reconnect.'); }
-  const value = response.status === 204 ? null : await response.json();
+  // 202/204 acknowledgements (e.g. a submitted login code) carry no body.
+  const raw = response.status === 204 ? '' : await response.text();
+  let value = null;
+  if (raw) { try { value = JSON.parse(raw); } catch (_) { if (response.ok) throw new Error('The relay returned an unreadable response.'); } }
   if (session !== state.session) throw new Error('Connection closed.');
   if (!response.ok) throw new Error(value?.error?.message || `Request failed (${response.status}).`);
   return value;
