@@ -72,3 +72,22 @@ then the live ChatGPT sign-in (paste-back) and one live Codex CLI turn. See [pla
 - The VM runs `ghcr.io/jctanner/model-relay@sha256:d20ab116…` (release 2026.11.15),
   with no `SHIM_UPSTREAM_TIMEOUT_SECONDS`, so the Codex stream idle timeout is 120s.
 - `05f2062`: AGENTS.md Breadboard path corrected.
+
+## VM test deploy 2026-12-01 (jtanner approved "proposal #2" to validate before pushing)
+
+- p15 key authorized on model-relay-ops by jtanner; host keys verified against m720q.
+- Built `localhost/model-relay:cc123-5ba5c90` on p15 from `5ba5c90` (production
+  Dockerfile; in-image fmt/test/clippy gate passed; image ID `7e21e8fe1cb0…`).
+  The mock-backend smoke test passed. Streamed with `podman save | ssh … podman load`
+  into the `model-relay` user's storage. This is not a GHCR digest, a deliberate
+  exception to the runbook for pre-push validation. Replace it with the published
+  release after the PR merges.
+- New release `/opt/model-relay/releases/2026.11.30-cc123-5ba5c90`: a copy of
+  `2026.11.15` with `Image=` changed and `SHIM_UPSTREAM_TIMEOUT_SECONDS=600` added.
+  Stopped, switched `current` atomically, daemon-reload, started. `/data` untouched.
+- Checks: health ready, NRestarts=0, admin API unauthenticated 401, `/codex/models`
+  unauthenticated 401 locally and over tailnet HTTPS, admin UI 200, no token
+  patterns in logs.
+- Rollback: delete any Codex account in the console, `ln -sfn
+  /opt/model-relay/releases/2026.11.15 current` (atomic `mv -T`), daemon-reload,
+  restart. The old GHCR image is still in the service user's storage.
