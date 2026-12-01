@@ -10,7 +10,7 @@ a published release.
 - [x] Synthetic provider tests, then a live Codex CLI turn through the relay.
 - [ ] Push and PRs to `jctanner/model-relay` (awaiting approval).
 - [ ] Published release on model-relay-ops (ends the local-image exception).
-- [ ] Rotate the relay token that was pasted into the coordination chat.
+- [x] Pasted relay token: jtanner confirmed it is a relay-only test token; no rotation needed.
 
 See [plan](../../plans/cc-123-openai-codex-upstream.md) and
 [ADR-0003](../../decisions/ADR-0003-codex-chatgpt-upstream.md) (accepted).
