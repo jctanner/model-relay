@@ -8,8 +8,8 @@ CLI turn through model-relay-ops both succeeded. Still pending jtanner: push/PRs
 a published release.
 
 - [x] Synthetic provider tests, then a live Codex CLI turn through the relay.
-- [ ] Push and PRs to `jctanner/model-relay` (awaiting approval).
-- [ ] Published release on model-relay-ops (ends the local-image exception).
+- [x] PR #2 merged to `main` (`76036f4`), https://github.com/jctanner/model-relay/pull/2.
+- [x] Release `2026.12.01` published and running on model-relay-ops; local-image exception ended.
 - [x] Pasted relay token: jtanner confirmed it is a relay-only test token; no rotation needed.
 
 See [plan](../../plans/cc-123-openai-codex-upstream.md) and
@@ -144,3 +144,21 @@ See [plan](../../plans/cc-123-openai-codex-upstream.md) and
 - VM: release `2026.11.30-cc123-4969651`, local image
   `localhost/model-relay:cc123-4969651` (**unpublished-image exception still in
   place**). Earlier local releases and `2026.11.15` (GHCR digest) are kept.
+
+## Release 2026.12.01 (2026-12-01)
+
+- Tag `2026.12.01` on `76036f4`; https://github.com/jctanner/model-relay/releases/tag/2026.12.01.
+  Image `ghcr.io/jctanner/model-relay@sha256:c463e35f65b017fd5bd751a633b5b3b3405050053fa0a359ad377d94b7966bf0`;
+  the pulled image's revision label is `76036f45…`, version `2026.12.01`.
+- VM release dir `/opt/model-relay/releases/2026.12.01`: the 2026.11.15 unit with
+  the new digest plus `SHIM_UPSTREAM_TIMEOUT_SECONDS=600`. `current` was switched
+  atomically. Health ready, NRestarts=0, admin and `/codex/models` unauthenticated
+  401, tailnet HTTPS health and admin UI 200, no token-like log strings. The
+  `personal-openai` credential was kept. `build_id` `d55b2818…` matches the
+  live-tested local `4969651` build.
+- The unpublished-image exception has ended. Rollback: switch `current` to
+  `2026.11.15` (revoke OpenAI-type tokens first) or to a `2026.11.30-cc123-*`
+  local release. Pruning those local images and directories is left to the
+  owner; nothing was pruned automatically.
+- Open: CC-127 deploy files (runbook update for the p15 key, the 600s timeout and
+  this release) need a PR; the Codex model default (opt-in vs inherit) is jtanner's call.
