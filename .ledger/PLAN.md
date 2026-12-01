@@ -1,5 +1,11 @@
 # Model Relay work index
 
+## CC-127
+
+- [Standalone m720q VM](tasks/current/cc-127-model-relay-ops.md): created at
+  192.168.1.21; handoff to CC-123 as sole owner. Tailscale/admin setup complete;
+  remaining acceptance checks tracked in the task. Backups excluded by user.
+
 ## Completed work
 
 - [Vertex upstream accounts](tasks/done/vertex-upstream-accounts.md): deployed
