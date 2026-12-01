@@ -162,3 +162,19 @@ See [plan](../../plans/cc-123-openai-codex-upstream.md) and
   owner; nothing was pruned automatically.
 - Open: CC-127 deploy files (runbook update for the p15 key, the 600s timeout and
   this release) need a PR; the Codex model default (opt-in vs inherit) is jtanner's call.
+
+## Ownership (2026-12-01)
+
+CC-127 is consolidated into this agent, which is now the single owner of
+model-relay and the model-relay-ops VM. Inherited open items:
+- [ ] Review CC-127's `cc-127-model-relay-ops` branch (m720q, off `main`; fetched
+  read-only) and open a second PR after jtanner approves.
+- [ ] Anthropic upstream account (jtanner enters credentials) and an authenticated
+  `/v1/models` plus small Haiku test. CC-133's planned `dojo-ops` depends on it.
+- [ ] Reboot test of release `2026.12.01` on the VM.
+- [ ] Tailnet admin-policy check (8443 limited to admins) and an external check that
+  there is no public ingress.
+- [ ] Codex model default (opt-in with Enable all vs inherit): jtanner's call.
+VM conventions: rootless `model-relay` (UID 1001, lingering); preserve
+`/var/lib/model-relay/data`; loopback-only ports with tailnet-only Serve; never
+flush `inet model_relay_private`; backups out of scope.
