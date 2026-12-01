@@ -991,6 +991,29 @@ async fn forward(
         return Ok((status, headers, Body::from_stream(observed)).into_response());
     }
     if streaming && status.is_success() {
+        // Media type only (no parameters, no body) so operators can see what came back.
+        let media = upstream
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .map(|s| {
+                s.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            })
+            .filter(|s| {
+                s.len() <= 100
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/.+-".contains(&b))
+            });
+        crate::logging::emit(
+            "warn",
+            "codex_unexpected_content_type",
+            json!({"request_id":life.record.request_id,"http_status":status.as_u16(),
+                "content_type":media,"codex_headers":upstream.headers().keys().any(|k| k.as_str().starts_with("x-codex-"))}),
+        );
         life.fail(502, "invalid_upstream_content_type");
         return Err(ApiError(
             StatusCode::BAD_GATEWAY,
