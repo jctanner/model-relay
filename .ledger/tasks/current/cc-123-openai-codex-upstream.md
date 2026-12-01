@@ -91,3 +91,8 @@ then the live ChatGPT sign-in (paste-back) and one live Codex CLI turn. See [pla
 - Rollback: delete any Codex account in the console, `ln -sfn
   /opt/model-relay/releases/2026.11.15 current` (atomic `mv -T`), daemon-reload,
   restart. The old GHCR image is still in the service user's storage.
+- Coordination (2026-12-01): CC-123 takes over model-relay deploy work on
+  model-relay-ops. CC-127 still owns the m720q checkout and the runbook, and is
+  holding relay, unit and release changes until the Codex live test finishes.
+  Its Anthropic upstream and Haiku test follow on the same relay. The final report
+  must state the VM's release and whether the unpublished-image exception remains.
