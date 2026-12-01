@@ -105,3 +105,11 @@ then the live ChatGPT sign-in (paste-back) and one live Codex CLI turn. See [pla
   a pre-`f151c46` binary). Redeployed as release
   `2026.11.30-cc123-f151c46` (`localhost/model-relay:cc123-f151c46`, image ID
   `fef8aca69cd0…`). The earlier `2026.11.30-cc123-5ba5c90` and `2026.11.15` are kept.
+- 2026-12-01: jtanner's first live turn got 403 "Model access denied". The cause
+  was the Codex opt-in inventory (configured, discoveries disabled), not the
+  project. jtanner asked for bulk selection: `84750e9` adds Enable all, Disable
+  all, a tri-state Access header checkbox, Shift-click ranges and an enabled count.
+  This was checked in headless Chrome against a synthetic Codex account at 1400px
+  and 390px with no JS errors. Redeployed as release `2026.11.30-cc123-84750e9`
+  (local image, exception still in place). The inherit-vs-opt-in default for
+  Codex accounts is still an open question for jtanner.
