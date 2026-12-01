@@ -2073,16 +2073,18 @@ mod tests {
                             .iter()
                             .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
                             .collect();
-                        (
+                        // chatgpt.com/backend-api/codex streams without a Content-Type header.
+                        let mut response = (
                             [
-                                ("content-type", "text/event-stream"),
                                 ("x-codex-primary-used-percent", "12.5"),
                                 ("x-codex-turn-state", "turn-2"),
                                 ("set-cookie", "upstream=secret"),
                             ],
                             body,
                         )
-                            .into_response()
+                            .into_response();
+                        response.headers_mut().remove("content-type");
+                        response
                     }
                 }),
             );
@@ -2360,6 +2362,7 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["x-codex-turn-state"], "turn-2");
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
         assert!(response.headers().get("set-cookie").is_none());
         let request_id = response.headers()["x-request-id"]
             .to_str()

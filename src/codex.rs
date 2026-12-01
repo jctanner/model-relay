@@ -911,8 +911,11 @@ async fn forward(
         .headers()
         .get("content-type")
         .and_then(|h| h.to_str().ok())
-        .is_some_and(|s| s.starts_with("text/event-stream"));
+        .map_or(streaming, |s| s.starts_with("text/event-stream"));
     if status.is_success() && sse {
+        headers
+            .entry(axum::http::header::CONTENT_TYPE)
+            .or_insert(HeaderValue::from_static("text/event-stream"));
         life.record.usage_source = "response.completed.response.usage".into();
         let stream = Box::pin(upstream.bytes_stream());
         let observed = futures_util::stream::unfold(
