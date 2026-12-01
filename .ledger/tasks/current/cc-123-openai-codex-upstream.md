@@ -3,9 +3,10 @@
 ## Status
 
 Phase 2 implemented on `feat/cc-123-codex-upstream` 2026-11-25; synthetic
-validation complete. **Pending jtanner:** approval to deploy through Breadboard
-`make host-rebuild-relay`, then a live ChatGPT sign-in (paste-back) and a live
-Codex CLI turn. See [plan](../../plans/cc-123-openai-codex-upstream.md) and
+validation complete. Resumed 2026-11-30: the deploy target is now the
+model-relay-ops VM (CC-127), which runs a published GHCR image by digest.
+**Pending jtanner:** approval to push (PR to main), release tag, VM upgrade,
+then the live ChatGPT sign-in (paste-back) and one live Codex CLI turn. See [plan](../../plans/cc-123-openai-codex-upstream.md) and
 [ADR-0003](../../decisions/ADR-0003-codex-chatgpt-upstream.md) (accepted).
 
 ## Phase 1 evidence
@@ -60,3 +61,14 @@ Codex CLI turn. See [plan](../../plans/cc-123-openai-codex-upstream.md) and
 - Headless Chromium console check (1400px and 390px): account row identity/plan
   usage, Codex connect dialog copy and add-account billing note; no JS errors.
 - The pinned 1.90 fmt/test/clippy gate runs in the Breadboard image build.
+
+## Resume 2026-11-30
+
+- Pinned toolchain gate in `rust:1.90.0` (caches under `~/.cache/model-relay-rust190`):
+  `cargo fmt --check`, 47/47 tests and `clippy --all-targets -D warnings` pass.
+- m720q checkout (`~/workspace/jctanner.personal/model-relay`) has no commits past
+  `a2834fa`. CC-127's work is uncommitted: `deploy/model-relay-ops/*`, the
+  `cc-127` task file and a `PLAN.md` entry. It was read only, not modified.
+- The VM runs `ghcr.io/jctanner/model-relay@sha256:d20ab116…` (release 2026.11.15),
+  with no `SHIM_UPSTREAM_TIMEOUT_SECONDS`, so the Codex stream idle timeout is 120s.
+- `05f2062`: AGENTS.md Breadboard path corrected.
