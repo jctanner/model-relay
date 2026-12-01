@@ -7,6 +7,7 @@ license = "Apache-2.0"
 
 [dependencies]
 axum = "=0.8.9"
+base64 = "=0.22.1"
 chrono = { version = "=0.4.44", default-features = false, features = ["clock", "serde"] }
 futures-util = "=0.3.32"
 getrandom = "=0.4.3"

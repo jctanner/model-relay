@@ -98,9 +98,10 @@
     <form id="account-form">
       <div class="dialog-heading"><div><p class="eyebrow">UPSTREAM ACCOUNT</p><h2 id="account-dialog-title">Add upstream account</h2></div><button class="icon-button" type="button" data-close="account-dialog" aria-label="Close account editor">×</button></div>
       <label>Account ID<input id="account-id" required maxlength="63" pattern="[a-z][a-z0-9\-]*[a-z0-9]|[a-z]" placeholder="team-alpha"></label>
-      <label>Provider<select id="account-provider"><option value="anthropic">Anthropic OAuth</option><option value="enmaas">EnMaaS · personal API token</option><option value="vertex">Google Vertex · service account</option></select></label>
+      <label>Provider<select id="account-provider"><option value="anthropic">Anthropic OAuth</option><option value="enmaas">EnMaaS · personal API token</option><option value="vertex">Google Vertex · service account</option><option value="openai-codex">OpenAI Codex · ChatGPT plan</option></select></label>
       <label>Display name<input id="account-name" required maxlength="200" placeholder="Alpha team subscription"></label>
       <p class="hint">After saving, connect OAuth, enter an EnMaaS token or configure Vertex credentials. Its ID becomes an upstream profile for projects.</p>
+      <p id="account-codex-note" class="hint" hidden>OpenAI Codex accounts use your ChatGPT plan’s Codex usage limits, never API billing. Use them only for your own Codex clients: ChatGPT plans are personal, and sharing one across people is credential sharing.</p>
       <p id="account-form-error" class="form-error" role="alert"></p>
       <div class="dialog-footer"><button class="secondary" type="button" data-close="account-dialog">Cancel</button><button class="primary" type="submit">Save account</button></div>
     </form>
@@ -131,21 +132,22 @@
   </dialog>
   <dialog id="models-dialog" class="wide-dialog">
     <div class="dialog-heading"><h2 id="models-title">Upstream models</h2><button class="icon-button" type="button" data-close="models-dialog">×</button></div>
-    <p id="models-status" class="hint"></p><div class="actions"><button id="models-refresh" type="button">Refresh discovery</button><button id="models-reload" type="button">Reload saved policy</button></div>
-    <div class="table-scroll"><table><thead><tr><th>Model / source</th><th>Display name</th><th>Token limits</th><th>Access</th></tr></thead><tbody id="models-rows"></tbody></table></div>
+    <p id="models-status" class="hint"></p><div class="actions"><button id="models-refresh" type="button">Refresh discovery</button><button id="models-reload" type="button">Reload saved policy</button><button id="models-enable-all" type="button">Enable all</button><button id="models-disable-all" type="button">Disable all</button></div>
+    <p id="models-count" class="hint"></p>
+    <div class="table-scroll"><table><thead><tr><th>Model / source</th><th>Display name</th><th>Token limits</th><th><label class="model-all"><input id="models-all" type="checkbox" aria-label="Enable or disable all models"> Access · all</label></th></tr></thead><tbody id="models-rows"></tbody></table></div>
     <form id="manual-model-form"><label>Register exact model ID<input id="manual-model-id" maxlength="200" required></label><button type="submit">Add model</button></form>
-    <p class="hint">Saving enables explicit model policy. An empty enabled set denies all models. New discoveries stay disabled. GLM requests use medium effort. Unknown limits remain unset.</p>
+    <p class="hint">Saving enables explicit model policy. An empty enabled set denies all models. New discoveries stay disabled. Enable all / Disable all (or the Access header checkbox) toggle every model; Shift-click toggles a range. Changes apply when you save. GLM requests use medium effort. Unknown limits remain unset.</p>
     <p id="models-error" class="form-error"></p><div class="dialog-footer"><button id="models-save" class="primary" type="button">Save policy</button></div>
   </dialog>
 
   <dialog id="login-dialog" class="wide-dialog">
-    <div class="dialog-heading"><div><p class="eyebrow">ANTHROPIC OAUTH</p><h2 id="login-title">Connect account</h2></div><button class="icon-button" type="button" data-close="login-dialog" aria-label="Close account login">×</button></div>
+    <div class="dialog-heading"><div><p id="login-eyebrow" class="eyebrow">ANTHROPIC OAUTH</p><h2 id="login-title">Connect account</h2></div><button class="icon-button" type="button" data-close="login-dialog" aria-label="Close account login">×</button></div>
     <p id="login-state" class="muted" role="status">Starting login…</p>
     <div id="login-instructions" hidden>
-      <ol class="login-steps"><li>Open this link in a browser where you can sign in to the desired Anthropic account.</li><li>Authorize access, then copy the code shown by the provider and paste it below.</li></ol>
+      <ol id="login-steps" class="login-steps"><li>Open this link in a browser where you can sign in to the desired Anthropic account.</li><li>Authorize access, then copy the code shown by the provider and paste it below.</li></ol>
       <label>Authorization link<textarea id="login-url" readonly rows="3" autocomplete="off" spellcheck="false"></textarea></label>
       <div class="secret-actions"><button id="copy-login-url" class="secondary" type="button">Copy link</button><a id="open-login-url" class="button-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open in browser ↗</a></div>
-      <form id="login-form"><label>Authorization code<input id="login-code" type="password" required autocomplete="off" spellcheck="false" maxlength="4096" placeholder="Paste the code from the browser"></label><button id="submit-login-code" class="primary" type="submit">Complete connection</button></form>
+      <form id="login-form"><label><span id="login-code-label">Authorization code</span><input id="login-code" type="password" required autocomplete="off" spellcheck="false" maxlength="4096" placeholder="Paste the code from the browser"></label><button id="submit-login-code" class="primary" type="submit">Complete connection</button></form>
     </div>
     <p id="login-error" class="form-error" role="alert"></p>
     <div class="dialog-footer"><button id="close-login" class="secondary" type="button" data-close="login-dialog">Cancel login</button></div>
@@ -174,7 +176,7 @@
       <div class="dialog-heading"><div><p class="eyebrow">CREDENTIAL</p><h2 id="token-dialog-title">Issue token</h2></div><button class="icon-button" type="button" data-close="token-dialog" aria-label="Close token editor">×</button></div>
       <label>Project<select id="token-form-project"></select><span class="hint">Choose the project whose upstream accounts and model routes this token will use.</span></label>
       <div id="token-issue-fields">
-        <label>Token type<select id="token-type"><option value="maas">MaaS API key · expiring</option><option value="anthropic">Anthropic API key</option><option value="vertex">Vertex workload key</option></select></label>
+        <label>Token type<select id="token-type"><option value="maas">MaaS API key · expiring</option><option value="anthropic">Anthropic API key</option><option value="openai">OpenAI API key · Codex clients</option><option value="vertex">Vertex workload key</option></select></label>
         <div id="maas-fields"><label>Name<input id="token-name" maxlength="200" placeholder="Nightly batch"></label><div class="form-grid"><label>Expires in<input id="token-expiry" placeholder="90d" maxlength="32"></label><label class="checkbox align-end"><input id="token-ephemeral" type="checkbox"> Ephemeral · max 1 hour</label></div></div>
       </div>
       <label>Client ID<input id="token-client" required maxlength="128" pattern="[A-Za-z0-9._\-]+" placeholder="alpha-agent"></label>

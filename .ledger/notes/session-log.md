@@ -95,3 +95,11 @@ buffer to preserve synchronized stream bursts. Final stress cases reached actual
 also passed. 39,680 requests, 2,473 reporting reads, zero dropped requests/events
 or storage errors. All 4,859 deployed requests, control state and credential files
 were preserved. No paid calls. Evidence: notes/telemetry-aggregates-stress-results.md.
+
+## 2026-11-25: CC-123 OpenAI Codex upstream
+
+jtanner approved paste-back (ADR-0003). Implemented relay-native PKCE Codex
+accounts on ChatGPT-plan billing, a `/codex` Responses passthrough and
+telemetry. 47 tests and host fmt/clippy pass. A local binary smoke ran a real
+Codex CLI 0.167 turn against synthetic OpenAI fixtures. Not deployed; no real
+sign-in, tokens or paid calls. See [task](../tasks/current/cc-123-openai-codex-upstream.md).

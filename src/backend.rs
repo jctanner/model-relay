@@ -19,18 +19,44 @@ use std::{path::PathBuf, time::Duration};
 pub enum Backend {
     Mock,
     Anthropic(Upstream),
+    /// OpenAI Codex on ChatGPT-plan billing; served only by the Codex Responses interface.
+    Codex(std::sync::Arc<crate::codex::Codex>),
 }
 impl Backend {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Mock => "mock",
             Self::Anthropic(_) => "anthropic",
+            Self::Codex(_) => "openai",
         }
     }
     pub fn synthetic(&self) -> bool {
         match self {
             Self::Mock => true,
             Self::Anthropic(u) => u.synthetic,
+            Self::Codex(c) => c.synthetic(),
+        }
+    }
+    pub fn provider(&self) -> &'static str {
+        match self {
+            Self::Mock => "mock",
+            Self::Anthropic(u) => u.provider,
+            Self::Codex(_) => "openai-codex",
+        }
+    }
+    pub fn auth_mode(&self) -> &'static str {
+        match self {
+            Self::Mock => "none",
+            Self::Anthropic(u) => u.credentials.kind(),
+            Self::Codex(_) => "chatgpt-oauth",
+        }
+    }
+    /// Safe credential status; never contains token material.
+    pub async fn status(&self) -> Value {
+        match self {
+            Self::Mock => json!({"mode":"none","state":"mock"}),
+            Self::Anthropic(u) => u.credentials.status().await,
+            Self::Codex(c) => c.status().await,
         }
     }
 }

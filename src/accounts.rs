@@ -44,6 +44,9 @@ struct AccountInfo {
     provider: String,
     account_id: String,
     display_name: String,
+    /// OpenAI Codex only: ChatGPT workspace IDs this account may sign in to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    allowed_workspace_ids: Vec<String>,
 }
 struct Account {
     info: RwLock<AccountInfo>,
@@ -89,6 +92,7 @@ pub struct Manager {
     login_slots: Arc<Semaphore>,
     login_lifetime: Duration,
     helper_available: bool,
+    pub(crate) codex: crate::codex::Settings,
     // One process owns credentials on this volume, including across rolling updates.
     _owner: File,
 }
@@ -130,6 +134,7 @@ impl Manager {
             .try_lock()
             .map_err(|_| "Another relay owns the managed credential directory")?;
         let refresh = Refresh::new(token_url, synthetic)?;
+        let codex = crate::codex::Settings::from_env(synthetic)?;
         let version = tokio::time::timeout(
             Duration::from_secs(5),
             Command::new(&binary)
@@ -160,6 +165,7 @@ impl Manager {
             login_slots: Arc::new(Semaphore::new(4)),
             login_lifetime: Duration::from_secs(600),
             helper_available,
+            codex,
             _owner: owner,
         });
         let records: Vec<AccountInfo> = manager
@@ -205,7 +211,13 @@ impl Manager {
         let directory = self.root.join(&info.account_id);
         private_directory(&directory)?;
         let oauth = OAuth::managed(directory.join("credentials"), self.refresh.clone())?;
-        let backend = if info.provider == "enmaas" {
+        let backend = if info.provider == "openai-codex" {
+            Backend::Codex(Arc::new(crate::codex::Codex::new(
+                &directory,
+                self.codex.clone(),
+                info.allowed_workspace_ids.clone(),
+            )?))
+        } else if info.provider == "enmaas" {
             let mut upstream = Upstream::new(
                 "https://api.enmaas.devshift.net",
                 PathBuf::new(),
@@ -272,7 +284,7 @@ impl Manager {
         self.account(id).ok().map(|account| account.backend.clone())
     }
     pub(crate) fn profiles(&self) -> Vec<Value> {
-        self.accounts.read().map(|accounts| accounts.iter().map(|(id, account)| json!({"profile_id":id,"backend":"anthropic","provider":account.info.read().map(|i| i.provider.clone()).unwrap_or_default(),"auth_mode":match &account.backend { Backend::Anthropic(u) => u.credentials.kind(), Backend::Mock => "none" },"synthetic":account.backend.synthetic(),"managed":true})).collect()).unwrap_or_default()
+        self.accounts.read().map(|accounts| accounts.iter().map(|(id, account)| json!({"profile_id":id,"backend":account.backend.name(),"provider":account.info.read().map(|i| i.provider.clone()).unwrap_or_default(),"auth_mode":account.backend.auth_mode(),"synthetic":account.backend.synthetic(),"managed":true})).collect()).unwrap_or_default()
     }
     fn snapshot(&self) -> Result<Vec<Arc<Account>>, ApiError> {
         Ok(self
@@ -289,10 +301,7 @@ impl Manager {
             .read()
             .map_err(|_| ApiError::internal())?
             .clone();
-        let auth = match &account.backend {
-            Backend::Anthropic(u) => u.credentials.status().await,
-            Backend::Mock => Value::Null,
-        };
+        let auth = account.backend.status().await;
         let flow = account.flow.lock().await.clone();
         let login = match flow {
             Some(flow) => {
@@ -302,7 +311,7 @@ impl Manager {
             None => Value::Null,
         };
         Ok(
-            json!({"account_id":info.account_id,"profile_id":info.account_id,"display_name":info.display_name,"provider":info.provider,"managed":true,"upstream_auth":auth,"login":login}),
+            json!({"account_id":info.account_id,"profile_id":info.account_id,"display_name":info.display_name,"provider":info.provider,"allowed_workspace_ids":info.allowed_workspace_ids,"managed":true,"upstream_auth":auth,"login":login}),
         )
     }
     async fn flow(&self, account: &str, id: &str) -> Result<Arc<Flow>, ApiError> {
@@ -314,6 +323,9 @@ impl Manager {
         Ok(flow)
     }
     async fn begin(self: &Arc<Self>, id: &str) -> Result<Value, ApiError> {
+        if let Some(codex) = codex_of(&*self.account(id)?) {
+            return self.begin_codex(id, codex).await;
+        }
         if self
             .account(id)?
             .info
@@ -410,6 +422,55 @@ impl Manager {
         });
         Ok(value)
     }
+    /// Relay-native PKCE login (ADR-0003). No subprocess, and no API-key exchange.
+    async fn begin_codex(
+        self: &Arc<Self>,
+        id: &str,
+        codex: Arc<crate::codex::Codex>,
+    ) -> Result<Value, ApiError> {
+        let account = self.account(id)?;
+        let mut current = account.flow.lock().await;
+        if let Some(flow) = current.as_ref()
+            && flow.view.lock().await.active()
+        {
+            return Err(conflict("An account login is already in progress"));
+        }
+        let permit = self
+            .login_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::busy())?;
+        let pending = codex.begin()?;
+        let generation = account.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let (sender, receiver) = mpsc::channel(2);
+        let expires = chrono::Utc::now()
+            + chrono::Duration::from_std(self.login_lifetime).map_err(|_| ApiError::internal())?;
+        let flow = Arc::new(Flow {
+            view: Mutex::new(FlowView {
+                flow_id: uuid::Uuid::new_v4().to_string(),
+                state: "awaiting_code",
+                expires_at: expires.to_rfc3339(),
+                authorization_url: Some(pending.url.clone()),
+                error: None,
+            }),
+            control: sender,
+            done: Notify::new(),
+            cancelled: AtomicBool::new(false),
+        });
+        let value = json!(*flow.view.lock().await);
+        *current = Some(flow.clone());
+        drop(current);
+        let lifetime = self.login_lifetime;
+        tokio::spawn(async move {
+            let _permit = permit;
+            run_codex_login(
+                receiver, &flow, &account, &codex, pending, generation, lifetime,
+            )
+            .await;
+            flow.done.notify_one();
+        });
+        Ok(value)
+    }
     async fn disconnect(&self, id: &str) -> Result<(), ApiError> {
         let account = self.account(id)?;
         account.generation.fetch_add(1, Ordering::SeqCst);
@@ -421,6 +482,9 @@ impl Manager {
             && let crate::credentials::Credentials::Vertex(vertex) = &u.credentials
         {
             vertex.disconnect().await?;
+        }
+        if let Some(codex) = codex_of(&account) {
+            codex.disconnect().await?;
         }
         account.oauth.disconnect().await
     }
@@ -439,6 +503,9 @@ impl Manager {
                     {
                         let _ = account.oauth.renew(false).await;
                     }
+                    if let Some(codex) = codex_of(&account) {
+                        let _ = codex.renew(false).await;
+                    }
                 }
             }
         }
@@ -455,6 +522,53 @@ impl Manager {
             }
         }
     }
+}
+
+fn codex_of(account: &Account) -> Option<Arc<crate::codex::Codex>> {
+    match &account.backend {
+        Backend::Codex(codex) => Some(codex.clone()),
+        _ => None,
+    }
+}
+
+async fn run_codex_login(
+    mut controls: mpsc::Receiver<Control>,
+    flow: &Flow,
+    account: &Account,
+    codex: &crate::codex::Codex,
+    pending: crate::codex::Pending,
+    generation: u64,
+    lifetime: Duration,
+) {
+    let deadline = tokio::time::sleep(lifetime);
+    tokio::pin!(deadline);
+    let (state, error): (&'static str, Option<&'static str>) = tokio::select! {
+        _ = &mut deadline => ("expired", Some("Login expired; start a new connection")),
+        command = controls.recv() => match command {
+            Some(Control::Cancel) | None => ("cancelled", None),
+            // The code handler already matched state; the code is exchanged exactly once.
+            Some(Control::Code(code)) => match codex.exchange(&pending, &code).await {
+                Err("workspace_not_allowed") => ("failed", Some("The signed-in ChatGPT workspace is not allowed for this account")),
+                Err("fedramp_unsupported") => ("failed", Some("FedRAMP ChatGPT accounts are not supported")),
+                Err("chatgpt_account_missing") => ("failed", Some("Sign-in did not return a ChatGPT account")),
+                Err(_) => ("failed", Some("OpenAI rejected the authorization code; start a new connection")),
+                Ok(tokens) => {
+                    let _guard = codex.gate.lock().await;
+                    if flow.cancelled.load(Ordering::SeqCst) || account.generation.load(Ordering::SeqCst) != generation {
+                        ("cancelled", None)
+                    } else if codex.install_locked(tokens).is_err() {
+                        ("failed", Some("Sign-in completed but credentials could not be stored"))
+                    } else {
+                        ("connected", None)
+                    }
+                }
+            },
+        },
+    };
+    let mut view = flow.view.lock().await;
+    view.state = state;
+    view.error = error;
+    view.authorization_url = None;
 }
 
 // Keep only a small buffer, never expose subprocess output, and accept provider URLs only.
@@ -617,14 +731,23 @@ async fn list(State(app): State<App>) -> Result<Json<Value>, ApiError> {
         }
     }
     Ok(Json(
-        json!({"items":items,"management_enabled":app.accounts.is_some(),"login_available":app.accounts.as_ref().is_some_and(|manager| manager.helper_available),"claude_version":CLAUDE_VERSION}),
+        json!({"items":items,"management_enabled":app.accounts.is_some(),"codex_login_available":app.accounts.is_some(),"codex_redirect_uri":crate::codex::REDIRECT_URI,"login_available":app.accounts.as_ref().is_some_and(|manager| manager.helper_available),"claude_version":CLAUDE_VERSION}),
     ))
 }
 async fn create(
     State(app): State<App>,
     Json(info): Json<AccountInfo>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    if !["anthropic", "enmaas", "vertex"].contains(&info.provider.as_str())
+    if !["anthropic", "enmaas", "vertex", "openai-codex"].contains(&info.provider.as_str())
+        || info.allowed_workspace_ids.len() > 20
+        || info.allowed_workspace_ids.iter().any(|id| {
+            id.is_empty()
+                || id.len() > 128
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        })
+        || (info.provider != "openai-codex" && !info.allowed_workspace_ids.is_empty())
         || !crate::projects::valid_id(&info.account_id)
         || info.account_id == "default"
         || info.display_name.is_empty()
@@ -656,6 +779,16 @@ async fn create(
                     c,
                     &info.account_id,
                     &crate::model_policy::Inventory::vertex(),
+                )?;
+            } else if info.provider == "openai-codex" {
+                // Discovered models start disabled; administrators enable them explicitly.
+                crate::model_policy::save(
+                    c,
+                    &info.account_id,
+                    &crate::model_policy::Inventory {
+                        configured: true,
+                        ..Default::default()
+                    },
                 )?;
             }
             sql(c.execute(
@@ -701,16 +834,12 @@ async fn update(
     let manager = manager(&app)?;
     let _guard = manager.operations.lock().await;
     let account = manager.account(&id)?;
-    let info = AccountInfo {
-        provider: account
-            .info
-            .read()
-            .map_err(|_| ApiError::internal())?
-            .provider
-            .clone(),
-        account_id: id.clone(),
-        display_name: input.display_name,
-    };
+    let mut info = account
+        .info
+        .read()
+        .map_err(|_| ApiError::internal())?
+        .clone();
+    info.display_name = input.display_name;
     let document = json!(info).to_string();
     manager
         .store
@@ -730,13 +859,22 @@ async fn remove(State(app): State<App>, Path(id): Path<String>) -> Result<Status
     let _guard = manager.operations.lock().await;
     let account = manager.account(&id)?;
     let _credentials_guard = account.oauth.gate.lock().await;
+    let codex = codex_of(&account);
+    let _codex_guard = match &codex {
+        Some(codex) => Some(codex.gate.lock().await),
+        None => None,
+    };
     let removed = account.clone();
+    let removed_codex = codex.clone();
     let account_id = id.clone();
     manager.store.control(true, move |c| {
         let referenced: bool = sql(c.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE deleted=0 AND ((json_type(payload,'$.routing') IS NULL OR json_type(payload,'$.routing')='null') AND json_extract(payload,'$.upstream_profile')=?1 OR json_extract(payload,'$.routing.default_upstream')=?1 OR EXISTS(SELECT 1 FROM json_each(payload,'$.routing.model_overrides') WHERE value=?1)))", [&account_id], |r|r.get(0)))?;
         if referenced { return Err(conflict("Reassign the account's projects before deleting it")); }
         removed.generation.fetch_add(1, Ordering::SeqCst);
         removed.oauth.disconnect_locked()?;
+        if let Some(codex) = &removed_codex {
+            codex.disconnect_locked()?;
+        }
         remove_api_token(&removed)?;
         sql(c.execute("DELETE FROM model_inventories WHERE profile_id=?1", [&account_id]))?;
         sql(c.execute("DELETE FROM upstream_accounts WHERE account_id=?1", [&account_id]))?; Ok(())
@@ -780,6 +918,11 @@ async fn cancel(
     let flow = manager.flow(&id, &flow).await?;
     let account = manager.account(&id)?;
     let _guard = account.oauth.gate.lock().await;
+    let codex = codex_of(&account);
+    let _codex_guard = match &codex {
+        Some(codex) => Some(codex.gate.lock().await),
+        None => None,
+    };
     if flow.view.lock().await.active() {
         flow.cancelled.store(true, Ordering::SeqCst);
         // Cancellation is idempotent. A full queue already contains cancellation;
@@ -802,10 +945,50 @@ async fn code(
     if code.is_empty() || code.len() > 4096 || !code.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(ApiError::bad("Invalid authorization code"));
     }
-    let flow = manager(&app)?.flow(&id, &flow).await?;
+    let manager = manager(&app)?;
+    let codex = codex_of(&*manager.account(&id)?).is_some();
+    let flow = manager.flow(&id, &flow).await?;
     let mut view = flow.view.lock().await;
     if view.state != "awaiting_code" {
         return Err(conflict("Login is not waiting for a code"));
+    }
+    if codex {
+        let expected = reqwest::Url::parse(
+            view.authorization_url
+                .as_deref()
+                .ok_or_else(ApiError::internal)?,
+        )
+        .map_err(|_| ApiError::internal())?
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .map(|(_, value)| value.into_owned())
+        .ok_or_else(ApiError::internal)?;
+        let code = match crate::codex::parse_callback(code)? {
+            crate::codex::Callback::Denied => {
+                flow.cancelled.store(true, Ordering::SeqCst);
+                let _ = flow.control.try_send(Control::Cancel);
+                view.state = "exchanging";
+                view.authorization_url = None;
+                return Err(ApiError::bad(
+                    "OpenAI reported a sign-in error; start a new connection",
+                ));
+            }
+            crate::codex::Callback::Code { code, state } => {
+                if !bool::from(subtle::ConstantTimeEq::ct_eq(
+                    state.as_bytes(),
+                    expected.as_bytes(),
+                )) {
+                    return Err(ApiError::bad("Authorization code belongs to another login"));
+                }
+                code
+            }
+        };
+        flow.control
+            .try_send(Control::Code(code))
+            .map_err(|_| conflict("Login already ended"))?;
+        view.state = "exchanging";
+        view.authorization_url = None;
+        return Ok(StatusCode::ACCEPTED);
     }
     if let Some((_, state)) = code.split_once('#') {
         let url = reqwest::Url::parse(
@@ -847,6 +1030,10 @@ async fn refresh(State(app): State<App>, Path(id): Path<String>) -> Result<Json<
     }
     if matches!(&account.backend, Backend::Anthropic(u) if u.provider == "enmaas") {
         return Err(ApiError::bad("Rotate API tokens using the token endpoint"));
+    }
+    if let Some(codex) = codex_of(&account) {
+        codex.renew(true).await?;
+        return Ok(Json(Manager::status(&account).await?));
     }
     account.oauth.renew(true).await?;
     Ok(Json(Manager::status(&account).await?))
@@ -1294,6 +1481,7 @@ mod tests {
                 provider: anthropic(),
                 account_id: "timeout-fixture".into(),
                 display_name: "Timeout fixture".into(),
+                allowed_workspace_ids: Vec::new(),
             })
             .unwrap();
         let Backend::Anthropic(mut upstream) = account.backend.clone() else {
@@ -1748,5 +1936,521 @@ mod tests {
         ] {
             assert!(authorization_url(&(invalid + "\n")).is_none());
         }
+    }
+
+    fn codex_jwt(claims: Value) -> String {
+        use base64::Engine;
+        format!(
+            "e30.{}.sig",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+        )
+    }
+
+    #[derive(Default)]
+    struct CodexFixture {
+        challenge: std::sync::Mutex<String>,
+        exchanges: std::sync::atomic::AtomicUsize,
+        refreshes: std::sync::atomic::AtomicUsize,
+        api_key_requests: std::sync::atomic::AtomicUsize,
+        responses: std::sync::atomic::AtomicUsize,
+        reject_next_response: AtomicBool,
+    }
+
+    async fn codex_fixture(state: Arc<CodexFixture>) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{http::HeaderMap, response::IntoResponse};
+        use sha2::Digest;
+        let id_token = codex_jwt(
+            json!({"email":"owner@example.test","https://api.openai.com/auth":{"chatgpt_account_id":"acct-fixture","chatgpt_plan_type":"pro"}}),
+        );
+        let access =
+            |n: usize| codex_jwt(json!({"exp": chrono::Utc::now().timestamp() + 3600, "n": n}));
+        let token_state = state.clone();
+        let token_id = id_token.clone();
+        let token = move |headers: HeaderMap, body: axum::body::Bytes| {
+            let state = token_state.clone();
+            let id_token = token_id.clone();
+            async move {
+                let json_body = headers
+                    .get("content-type")
+                    .is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
+                let fields: BTreeMap<String, String> = if json_body {
+                    serde_json::from_slice::<BTreeMap<String, String>>(&body).unwrap()
+                } else {
+                    reqwest::Url::parse(&format!(
+                        "http://form.invalid/?{}",
+                        std::str::from_utf8(&body).unwrap()
+                    ))
+                    .unwrap()
+                    .query_pairs()
+                    .into_owned()
+                    .collect()
+                };
+                assert_eq!(fields["client_id"], crate::codex::CLIENT_ID);
+                match fields["grant_type"].as_str() {
+                    "authorization_code" => {
+                        assert!(!json_body);
+                        assert_eq!(fields["redirect_uri"], crate::codex::REDIRECT_URI);
+                        let digest = sha2::Sha256::digest(fields["code_verifier"].as_bytes());
+                        use base64::Engine;
+                        let challenge =
+                            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
+                        if fields["code"] != "good-code"
+                            || challenge != *state.challenge.lock().unwrap()
+                            || state.exchanges.fetch_add(1, Ordering::SeqCst) > 0
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({"error":"invalid_grant"})),
+                            )
+                                .into_response();
+                        }
+                        axum::Json(json!({"id_token":id_token,"access_token":access(0),"refresh_token":"fixture-refresh-0"})).into_response()
+                    }
+                    "refresh_token" => {
+                        assert!(json_body);
+                        let n = state.refreshes.fetch_add(1, Ordering::SeqCst);
+                        if fields["refresh_token"] != format!("fixture-refresh-{n}") {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({"error":{"code":"refresh_token_reused"}})),
+                            )
+                                .into_response();
+                        }
+                        axum::Json(json!({"access_token":access(n + 1),"refresh_token":format!("fixture-refresh-{}", n + 1)})).into_response()
+                    }
+                    _ => {
+                        // The relay must never request an API-priced key.
+                        state.api_key_requests.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::BAD_REQUEST.into_response()
+                    }
+                }
+            }
+        };
+        let check = |headers: &HeaderMap| {
+            let auth = headers["authorization"].to_str().unwrap();
+            assert!(
+                auth.starts_with("Bearer e30."),
+                "relay must send its own token"
+            );
+            assert_eq!(headers["chatgpt-account-id"], "acct-fixture");
+            assert!(headers.get("x-api-key").is_none() && headers.get("cookie").is_none());
+            assert!(headers.get("x-forbidden").is_none());
+        };
+        let model_state = state.clone();
+        let router = Router::new()
+            .route("/oauth/token", post(token))
+            .route(
+                "/backend-api/codex/models",
+                get(move |headers: HeaderMap, axum::extract::RawQuery(q): axum::extract::RawQuery| async move {
+                    check(&headers);
+                    assert_eq!(q.as_deref(), Some("client_version=0.172.0"));
+                    axum::Json(json!({"models":[
+                        {"slug":"gpt-fixture","display_name":"GPT Fixture","visibility":"list","context_window":272000},
+                        {"slug":"gpt-hidden","display_name":"Hidden","visibility":"hide"}]}))
+                }),
+            )
+            .route(
+                "/backend-api/codex/responses",
+                post(move |headers: HeaderMap, body: axum::body::Bytes| {
+                    let state = model_state.clone();
+                    async move {
+                        if state.reject_next_response.swap(false, Ordering::SeqCst) {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        check(&headers);
+                        assert_eq!(headers["session-id"], "session-1");
+                        assert_eq!(headers["x-codex-turn-state"], "turn-1");
+                        let value: Value = serde_json::from_slice(&body).unwrap();
+                        assert_eq!(value["model"], "gpt-fixture");
+                        assert_eq!(value["instructions"], "unchanged");
+                        state.responses.fetch_add(1, Ordering::SeqCst);
+                        let events = [
+                            json!({"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}),
+                            json!({"type":"response.output_text.delta","delta":"Hello"}),
+                            json!({"type":"response.completed","response":{"id":"resp_fixture","status":"completed","usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":40},"output_tokens":9,"output_tokens_details":{"reasoning_tokens":4},"total_tokens":109}}}),
+                        ];
+                        let body: String = events
+                            .iter()
+                            .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+                            .collect();
+                        // chatgpt.com/backend-api/codex streams without a Content-Type header.
+                        let mut response = (
+                            [
+                                ("x-codex-primary-used-percent", "12.5"),
+                                ("x-codex-turn-state", "turn-2"),
+                                ("set-cookie", "upstream=secret"),
+                            ],
+                            body,
+                        )
+                            .into_response();
+                        response.headers_mut().remove("content-type");
+                        response
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (format!("http://{address}"), server)
+    }
+
+    #[tokio::test]
+    async fn codex_paste_back_login_refresh_routing_and_telemetry() {
+        let fixture = Arc::new(CodexFixture::default());
+        let (origin, server) = codex_fixture(fixture.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = setup(dir.path(), Duration::from_secs(600)).await;
+        Arc::get_mut(app.accounts.as_mut().unwrap()).unwrap().codex = crate::codex::Settings::new(
+            &origin,
+            &format!("{origin}/backend-api/codex"),
+            "0.172.0",
+            true,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let router = crate::admin(app.clone());
+        assert_eq!(call(&router, "POST", ROOT, "admin", Some(json!({"account_id":"codex-a","display_name":"Codex","provider":"vertex","allowed_workspace_ids":["x"]}))).await.0, StatusCode::BAD_REQUEST);
+        let (status, created) = call(
+            &router,
+            "POST",
+            ROOT,
+            "admin",
+            Some(json!({"account_id":"codex-a","display_name":"Codex","provider":"openai-codex"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(created["upstream_auth"]["state"], "needs_login");
+        assert_eq!(created["upstream_auth"]["billing_mode"], "chatgpt_plan");
+
+        // No subprocess: the relay builds the authorization URL immediately.
+        let (status, flow) = call(
+            &router,
+            "POST",
+            &format!("{ROOT}/codex-a/login"),
+            "admin",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(flow["state"], "awaiting_code");
+        let url = reqwest::Url::parse(flow["authorization_url"].as_str().unwrap()).unwrap();
+        assert_eq!(url.path(), "/oauth/authorize");
+        let query: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(query["redirect_uri"], "http://127.0.0.1:1455/auth/callback");
+        *fixture.challenge.lock().unwrap() = query["code_challenge"].clone();
+        let code_path = format!(
+            "{ROOT}/codex-a/login/{}/code",
+            flow["flow_id"].as_str().unwrap()
+        );
+        let callback = |state: &str| {
+            format!("http://127.0.0.1:1455/auth/callback?code=good-code&scope=openid&state={state}")
+        };
+        assert_eq!(
+            call(
+                &router,
+                "POST",
+                &code_path,
+                "admin",
+                Some(json!({"code":callback("wrong-state")}))
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(
+                &router,
+                "POST",
+                &code_path,
+                "admin",
+                Some(json!({"code":"good-code"}))
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            fixture.exchanges.load(Ordering::SeqCst),
+            0,
+            "a rejected paste must not consume the code"
+        );
+        assert_eq!(
+            call(
+                &router,
+                "POST",
+                &code_path,
+                "admin",
+                Some(json!({"code":callback(&query["state"])}))
+            )
+            .await
+            .0,
+            StatusCode::ACCEPTED
+        );
+        let flow_path = format!("{ROOT}/codex-a/login/{}", flow["flow_id"].as_str().unwrap());
+        await_state(&router, &flow_path, "connected").await;
+        assert_eq!(
+            call(
+                &router,
+                "POST",
+                &code_path,
+                "admin",
+                Some(json!({"code":callback(&query["state"])}))
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+
+        let (_, account) = call(&router, "GET", &format!("{ROOT}/codex-a"), "admin", None).await;
+        let auth = &account["upstream_auth"];
+        assert_eq!(auth["state"], "ready");
+        assert_eq!(auth["refresh_owner"], "relay");
+        assert_eq!(auth["identity"]["email"], "owner@example.test");
+        assert_eq!(auth["identity"]["plan_type"], "pro");
+        assert_eq!(auth["identity"]["chatgpt_account_id"], "acct-fixture");
+        let store = dir.path().join("accounts/codex-a/codex-credentials.json");
+        assert_eq!(
+            std::fs::metadata(&store).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let stored: Value =
+            serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+        assert_eq!(stored["billing_mode"], "chatgpt_plan");
+        assert!(stored.get("openai_api_key").is_none());
+
+        // Explicit refresh rotates the refresh token under the relay's single owner.
+        let (status, refreshed) = call(
+            &router,
+            "POST",
+            &format!("{ROOT}/codex-a/refresh"),
+            "admin",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(refreshed["upstream_auth"]["state"], "ready");
+        assert!(
+            std::fs::read_to_string(&store)
+                .unwrap()
+                .contains("fixture-refresh-1")
+        );
+
+        // Discovery starts disabled; enable one model explicitly.
+        let (_, inventory) = call(
+            &router,
+            "POST",
+            "/api/private/v1/upstream-profiles/codex-a/models/refresh",
+            "admin",
+            None,
+        )
+        .await;
+        assert_eq!(inventory["models"].as_array().unwrap().len(), 2);
+        assert!(
+            inventory["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["enabled"] == false)
+        );
+        let mut edited = inventory.clone();
+        for model in edited["models"].as_array_mut().unwrap() {
+            model["enabled"] = json!(model["id"] == "gpt-fixture");
+        }
+        assert_eq!(
+            call(
+                &router,
+                "PUT",
+                "/api/private/v1/upstream-profiles/codex-a/models",
+                "admin",
+                Some(edited)
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+
+        assert_eq!(call(&router,"POST","/api/private/v1/projects","admin",Some(json!({"project_id":"codex-p","display_name":"Codex project","upstream_profile":"codex-a"}))).await.0, StatusCode::CREATED);
+        let (status, issued) = call(&router, "POST", "/api/private/v1/projects/codex-p/credentials", "admin", Some(json!({"client_id":"codex-cli","token_type":"openai","models":[],"backends":["openai"],"catalog_models":true}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{issued}");
+        assert_eq!(issued["token_type"], "openai");
+        assert!(issued.get("client_api").is_none());
+        let key = issued["api_key"].as_str().unwrap().to_owned();
+        let key_id = issued["key_id"].as_str().unwrap().to_owned();
+        // OpenAI keys cannot become Google token-exchange keys, at issue or on edit.
+        assert_eq!(call(&router, "POST", "/api/private/v1/projects/codex-p/credentials", "admin", Some(json!({"client_id":"bad","token_type":"openai","models":[],"backends":["openai"],"mock_adc":true}))).await.0, StatusCode::BAD_REQUEST);
+        let path = format!("/api/private/v1/projects/codex-p/credentials/{key_id}");
+        assert_eq!(call(&router, "PUT", &path, "admin", Some(json!({"client_id":"codex-cli","models":[],"backends":["openai"],"mock_adc":true,"exchange_only":true}))).await.0, StatusCode::BAD_REQUEST);
+        // A grant edit (which does not resend token_type) keeps the type.
+        let (status, edited) = call(&router, "PUT", &path, "admin", Some(json!({"client_id":"codex-cli","models":[],"backends":["openai"],"catalog_models":true}))).await;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+        assert_eq!(edited["token_type"], "openai");
+
+        let inference = crate::inference(app.clone());
+        let send = |model: &str, extra: Option<(&str, &str)>| {
+            let mut request = Request::post("/codex/responses")
+                .header("authorization", format!("Bearer {key}"))
+                .header("session-id", "session-1")
+                .header("x-codex-turn-state", "turn-1")
+                .header("x-forbidden", "dropped")
+                .header("cookie", "client=secret");
+            if let Some((name, value)) = extra {
+                request = request.header(name, value);
+            }
+            request
+                .body(Body::from(json!({"model":model,"stream":true,"instructions":"unchanged","input":[{"role":"user","content":"secret prompt"}]}).to_string()))
+                .unwrap()
+        };
+        let (status, models) = {
+            let response = inference
+                .clone()
+                .oneshot(
+                    Request::get("/codex/models")
+                        .header("authorization", format!("Bearer {key}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            (
+                response.status(),
+                serde_json::from_slice::<Value>(
+                    &response.into_body().collect().await.unwrap().to_bytes(),
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            models["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["slug"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["gpt-fixture"]
+        );
+        // Anthropic surfaces never serve or list Codex-routed models.
+        let messages = inference.clone().oneshot(Request::post("/v1/messages").header("authorization", format!("Bearer {key}")).header("anthropic-version","2023-06-01").body(Body::from(json!({"model":"gpt-fixture","max_tokens":5,"messages":[{"role":"user","content":"x"}]}).to_string())).unwrap()).await.unwrap();
+        assert_eq!(messages.status(), StatusCode::BAD_REQUEST);
+        let hidden = inference
+            .clone()
+            .oneshot(send("gpt-hidden", None))
+            .await
+            .unwrap();
+        assert_eq!(hidden.status(), StatusCode::FORBIDDEN);
+        // The rejection log names the failed check without exposing anything secret.
+        assert_eq!(
+            hidden.extensions().get::<crate::Denial>().map(|d| d.0),
+            Some("upstream_model_not_enabled")
+        );
+        assert_eq!(
+            inference
+                .clone()
+                .oneshot(send("gpt-fixture", Some(("content-encoding", "zstd"))))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // An upstream 401 triggers one forced refresh and a resend.
+        fixture.reject_next_response.store(true, Ordering::SeqCst);
+        let response = inference
+            .clone()
+            .oneshot(send("gpt-fixture", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-codex-turn-state"], "turn-2");
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        assert!(response.headers().get("set-cookie").is_none());
+        let request_id = response.headers()["x-request-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let text = String::from_utf8(
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(text.contains("response.completed"));
+        assert_eq!(fixture.responses.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.refreshes.load(Ordering::SeqCst), 2);
+        assert_eq!(fixture.api_key_requests.load(Ordering::SeqCst), 0);
+
+        app.store.flush().await;
+        let (_, record) = call(
+            &router,
+            "GET",
+            &format!("/api/private/v1/telemetry/requests/{request_id}"),
+            "admin",
+            None,
+        )
+        .await;
+        assert_eq!(record["backend"], "openai");
+        assert_eq!(record["client_api"], "codex-responses");
+        assert_eq!(record["upstream_profile"], "codex-a");
+        assert_eq!(record["completion"], "complete");
+        assert_eq!(record["usage_status"], "complete");
+        assert_eq!(record["usage"]["input_tokens"], 60);
+        assert_eq!(record["usage"]["cache_read_input_tokens"], 40);
+        assert_eq!(record["usage"]["output_tokens"], 9);
+        assert_eq!(record["usage"]["reasoning_output_tokens"], 4);
+        assert_eq!(record["upstream_message_id"], "resp_fixture");
+
+        let (_, listed) = call(&router, "GET", ROOT, "admin", None).await;
+        let listed = listed.to_string();
+        assert!(listed.contains("x-codex-primary-used-percent"));
+        let stored = std::fs::read_to_string(&store).unwrap();
+        for field in ["access_token", "refresh_token", "id_token"] {
+            let secret: Value = serde_json::from_str(&stored).unwrap();
+            assert!(!listed.contains(secret[field].as_str().unwrap()));
+        }
+        assert!(!listed.contains("good-code") && !listed.contains("secret prompt"));
+
+        // A rejected (reused) refresh token requires a new browser login.
+        std::fs::write(
+            &store,
+            stored.replace("fixture-refresh-2", "fixture-refresh-stale"),
+        )
+        .unwrap();
+        assert_eq!(
+            call(
+                &router,
+                "POST",
+                &format!("{ROOT}/codex-a/refresh"),
+                "admin",
+                None
+            )
+            .await
+            .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let (_, account) = call(&router, "GET", &format!("{ROOT}/codex-a"), "admin", None).await;
+        assert_eq!(account["upstream_auth"]["state"], "needs_login");
+        assert_eq!(
+            account["upstream_auth"]["last_error"],
+            "upstream_auth_reauthentication_required"
+        );
+
+        assert_eq!(
+            call(
+                &router,
+                "POST",
+                &format!("{ROOT}/codex-a/disconnect"),
+                "admin",
+                None
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        assert!(!store.exists());
+        server.abort();
     }
 }

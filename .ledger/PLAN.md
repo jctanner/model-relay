@@ -36,3 +36,11 @@ from the Breadboard root. See [AGENTS.md](../AGENTS.md).
 ## CC-43
 
 - [Release workflows](tasks/current/cc-43-releases.md)
+
+## CC-123
+
+- [OpenAI/Codex upstream plan](plans/cc-123-openai-codex-upstream.md),
+  [ADR-0003 (accepted)](decisions/ADR-0003-codex-chatgpt-upstream.md) and
+  [task](tasks/current/cc-123-openai-codex-upstream.md): implemented;
+  live sign-in and Codex turn proven on model-relay-ops 2026-12-01 (local test
+  image). Push/PRs and a published release await jtanner.

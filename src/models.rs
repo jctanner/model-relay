@@ -62,6 +62,8 @@ pub(crate) async fn registry(app: &App) -> Result<auth::Registry, ApiError> {
     crate::projects::registry(app, registry).await
 }
 
+/// Models served by the Anthropic and Vertex interfaces. Codex-routed models are listed
+/// only by `/codex/models`, because these interfaces cannot serve them.
 pub(crate) async fn catalog(app: &App) -> Result<Vec<CatalogModel>, ApiError> {
     if let Some(context) = &app.routing {
         let mut models = std::collections::BTreeMap::new();
@@ -73,7 +75,9 @@ pub(crate) async fn catalog(app: &App) -> Result<Vec<CatalogModel>, ApiError> {
                     "Model upstream profile is unavailable",
                 ));
             };
-            if !context.backends.iter().any(|b| b == backend.name()) {
+            if !context.backends.iter().any(|b| b == backend.name())
+                || matches!(backend, Backend::Codex(_))
+            {
                 continue;
             }
             let mut selected = app.clone();
@@ -97,6 +101,7 @@ pub(crate) async fn catalog(app: &App) -> Result<Vec<CatalogModel>, ApiError> {
     }
     match &app.backend {
         Backend::Anthropic(upstream) => upstream.catalog().await,
+        Backend::Codex(codex) => codex.catalog().await,
         Backend::Mock => {
             let mut models = std::collections::BTreeMap::new();
             for (id, model) in app.models.iter() {
@@ -128,6 +133,43 @@ pub(crate) fn permitted(app: &App, key: &auth::Key, id: &str) -> bool {
                 .any(|grant| canonical(app, grant) == canonical(app, id)))
 }
 
+/// Why `permitted` refuses a model: a fixed, non-secret label for operator logs.
+pub(crate) fn denial_reason(app: &App, key: &auth::Key, id: &str) -> Option<&'static str> {
+    let canon = canonical(app, id);
+    if let Some(reason) = app.routing.as_ref().and_then(|r| r.denial(&canon)) {
+        return Some(reason);
+    }
+    if app.inventory.as_ref().is_some_and(|i| !i.permits(&canon)) {
+        return Some("upstream_model_not_enabled");
+    }
+    if app
+        .project_policy
+        .allowed
+        .as_ref()
+        .is_some_and(|ids| !ids.iter().any(|s| canonical(app, s) == canon))
+    {
+        return Some("project_allowlist");
+    }
+    if app
+        .project_policy
+        .blocked
+        .iter()
+        .any(|s| canonical(app, s) == canon)
+    {
+        return Some("project_blocked");
+    }
+    if key
+        .blocked_models
+        .iter()
+        .any(|s| canonical(app, s) == canon)
+    {
+        return Some("token_blocked");
+    }
+    if !permitted(app, key, id) {
+        return Some("token_grant");
+    }
+    None
+}
 pub(crate) fn canonical(app: &App, id: &str) -> String {
     app.models
         .get(id)

@@ -2,7 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const API = '/api/private/v1';
-const state = { key: '', session: 0, view: 'telemetry', projects: [], profiles: [], accounts: [], loginAvailable: false, managementEnabled: false, editingAccount: null, login: null, loginTimer: null, tokens: [], telemetryKeys: [], requests: [], aggregate: null, cursor: null, query: '', telemetryLoad: 0, tokenLoad: 0, scopeLoad: 0, editingProject: null, editingToken: null, tokenFormProject: '', secretID: '', confirmation: null, requestID: '', events: [], eventCursor: null };
+const state = { key: '', session: 0, view: 'telemetry', projects: [], profiles: [], accounts: [], loginAvailable: false, codexLoginAvailable: false, managementEnabled: false, editingAccount: null, login: null, loginTimer: null, tokens: [], telemetryKeys: [], requests: [], aggregate: null, cursor: null, query: '', telemetryLoad: 0, tokenLoad: 0, scopeLoad: 0, editingProject: null, editingToken: null, tokenFormProject: '', secretID: '', confirmation: null, requestID: '', events: [], eventCursor: null };
 const number = value => Number(value || 0).toLocaleString();
 const time = value => value ? new Date(value).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 const text = (id, value) => { $(id).textContent = value; };
@@ -38,7 +38,10 @@ async function api(path, method = 'GET', body) {
   catch (_) { throw new Error('Could not reach the relay. Check the connection and try again.'); }
   if (session !== state.session) throw new Error('Connection closed.');
   if (response.status === 401) { disconnect(); throw new Error('The admin key was rejected. Enter a valid key to reconnect.'); }
-  const value = response.status === 204 ? null : await response.json();
+  // 202/204 acknowledgements (e.g. a submitted login code) carry no body.
+  const raw = response.status === 204 ? '' : await response.text();
+  let value = null;
+  if (raw) { try { value = JSON.parse(raw); } catch (_) { if (response.ok) throw new Error('The relay returned an unreadable response.'); } }
   if (session !== state.session) throw new Error('Connection closed.');
   if (!response.ok) throw new Error(value?.error?.message || `Request failed (${response.status}).`);
   return value;
@@ -148,7 +151,7 @@ function renderHealth(health) {
 
 async function workspace() {
   const [projects, profiles, health, accounts] = await Promise.all([collection('/projects'), api('/upstream-profiles'), api('/health'), api('/upstream-accounts')]);
-  state.projects = projects; state.profiles = profiles.items; state.accounts = accounts.items; state.loginAvailable = accounts.login_available; state.managementEnabled = accounts.management_enabled;
+  state.projects = projects; state.profiles = profiles.items; state.accounts = accounts.items; state.loginAvailable = accounts.login_available; state.codexLoginAvailable = !!accounts.codex_login_available; state.managementEnabled = accounts.management_enabled;
   const options = projects.map(project => ({ value: project.project_id, label: `${project.display_name}${project.enabled ? '' : ' · disabled'}` }));
   selectOptions('token-project', options);
   selectOptions('project-profile', state.profiles.map(profile => ({ value: profile.profile_id, label: `${profile.profile_id} · ${profile.auth_mode}` })));
@@ -267,7 +270,7 @@ const accountPath = id => `/upstream-accounts/${encodeURIComponent(id)}`;
 
 function renderAccounts() {
   $('add-account').disabled = !state.managementEnabled;
-  text('accounts-note', state.loginAvailable ? `${number(state.accounts.length)} accounts · Browser login ready` : 'Claude login helper unavailable');
+  text('accounts-note', `${number(state.accounts.length)} accounts · ${state.loginAvailable ? 'Claude browser login ready' : 'Claude login helper unavailable'}${state.codexLoginAvailable ? ' · Codex login ready' : ''}`);
   $('account-rows').replaceChildren();
   if (!state.accounts.length) emptyRow('account-rows', 7, 'Add an upstream account, then connect it using your browser.');
   for (const account of state.accounts) {
@@ -278,6 +281,10 @@ function renderAccounts() {
       if (account.provider === 'vertex') {
         actions.append(button('Vertex credentials', () => vertexAccountEditor(account)), button('Rename', () => accountEditor(account)));
         if (auth.configured) actions.append(button('Refresh access', async () => { await api(accountPath(account.account_id) + '/refresh', 'POST'); await workspace(); notice('Google access refreshed.'); }));
+      } else if (account.provider === 'openai-codex') {
+        const connect = button(active ? 'Continue login' : auth.state === 'ready' ? 'Reconnect' : 'Connect', () => connectAccount(account));
+        connect.disabled = !state.codexLoginAvailable; actions.append(connect, button('Rename', () => accountEditor(account)));
+        if (auth.state === 'ready' || auth.state === 'refresh_pending') actions.append(button('Refresh access', async () => { await api(accountPath(account.account_id) + '/refresh', 'POST'); await workspace(); notice('ChatGPT access refreshed.'); }));
       } else if (account.provider === 'enmaas') { actions.append(button(auth.state === 'ready' ? 'Rotate token' : 'Set token', () => tokenAccountEditor(account)), button('Rename', () => accountEditor(account))); } else {
       const connect = button(active ? 'Continue login' : auth.state === 'ready' ? 'Reconnect' : 'Connect', () => connectAccount(account));
       connect.disabled = !state.loginAvailable; actions.append(connect, button('Rename', () => accountEditor(account)));
@@ -289,9 +296,17 @@ function renderAccounts() {
     } else actions.append(element('span', 'Server configured', 'hint'));
     const label = active ? 'Login in progress' : auth.state === 'ready' ? 'Connected' : 'Needs connection';
     actions.append(button('Models', () => modelsEditor(account.profile_id)));
-    const source = account.provider === 'vertex' ? `Vertex · ${auth.project_id || 'not configured'}${auth.region ? ' · ' + auth.region : ''}` : account.managed ? 'Relay managed' : 'Server configured';
-    const provider = { anthropic: 'Anthropic OAuth', enmaas: 'EnMaaS', vertex: 'Google Vertex' }[account.provider] || account.provider || 'Unknown provider';
-    row.append(cell(lines(account.display_name, account.account_id)), cell(badge(provider)), cell(badge(source)), cell(lines('', auth.last_error || auth.error ? 'Reconnect required or refresh unavailable' : ''), badge(label, active ? 'warn' : auth.state === 'ready' ? 'good' : 'warn')), cell(time(auth.expires_at)), cell(lines(number(assigned.length), assigned.map(project => project.project_id).join(', '))), cell(actions));
+    const codex = account.provider === 'openai-codex';
+    const source = account.provider === 'vertex' ? `Vertex · ${auth.project_id || 'not configured'}${auth.region ? ' · ' + auth.region : ''}` : codex ? 'ChatGPT plan billing' : account.managed ? 'Relay managed' : 'Server configured';
+    const provider = { anthropic: 'Anthropic OAuth', enmaas: 'EnMaaS', vertex: 'Google Vertex', 'openai-codex': 'OpenAI Codex' }[account.provider] || account.provider || 'Unknown provider';
+    const sourceCell = cell(badge(source));
+    if (codex) {
+      const identity = auth.identity || {}; const limits = auth.rate_limits || {};
+      const usage = ['primary', 'secondary'].map(window => limits[`x-codex-${window}-used-percent`] !== undefined ? `${window} ${limits[`x-codex-${window}-used-percent`]}% used` : null).filter(Boolean).join(' · ');
+      sourceCell.append(lines([identity.email, identity.plan_type && `${identity.plan_type} plan`].filter(Boolean).join(' · '), [identity.chatgpt_account_id && `Workspace ${identity.chatgpt_account_id}`, usage].filter(Boolean).join(' · ')));
+      if (assigned.length > 1) sourceCell.append(badge(`Shared by ${assigned.length} projects`, 'warn'));
+    }
+    row.append(cell(lines(account.display_name, account.account_id)), cell(badge(provider)), sourceCell, cell(lines('', auth.last_error || auth.error ? 'Reconnect required or refresh unavailable' : ''), badge(label, active ? 'warn' : auth.state === 'ready' ? 'good' : 'warn')), cell(time(auth.expires_at)), cell(lines(number(assigned.length), assigned.map(project => project.project_id).join(', '))), cell(actions));
     $('account-rows').append(row);
   }
 }
@@ -301,6 +316,7 @@ function accountEditor(account = null) {
   text('account-dialog-title', account ? 'Rename upstream account' : 'Add upstream account');
   $('account-id').disabled = !!account; $('account-id').value = account?.account_id || ''; $('account-name').value = account?.display_name || '';
   $('account-provider').value = account?.provider || 'anthropic'; $('account-provider').disabled = !!account;
+  $('account-codex-note').hidden = $('account-provider').value !== 'openai-codex';
   $('account-dialog').showModal();
 }
 
@@ -310,7 +326,8 @@ async function saveAccount() {
   const added = !state.editingAccount; $('account-dialog').close(); await workspace();
   if (added && $('account-provider').value === 'enmaas') tokenAccountEditor(state.accounts.find(account => account.account_id === id));
   else if (added && $('account-provider').value === 'vertex') vertexAccountEditor(state.accounts.find(account => account.account_id === id));
-  else if (added && state.loginAvailable) await connectAccount(state.accounts.find(account => account.account_id === id));
+  else if (added && $('account-provider').value === 'openai-codex' && state.codexLoginAvailable) await connectAccount(state.accounts.find(account => account.account_id === id));
+  else if (added && $('account-provider').value === 'anthropic' && state.loginAvailable) await connectAccount(state.accounts.find(account => account.account_id === id));
   else notice('Upstream account saved.');
 }
 
@@ -325,6 +342,18 @@ function clearLogin(cancel = false) {
 
 async function connectAccount(account) {
   clearLogin(true); const session = state.session;
+  const codex = account.provider === 'openai-codex';
+  text('login-eyebrow', codex ? 'OPENAI CODEX · CHATGPT PLAN' : 'ANTHROPIC OAUTH');
+  text('login-code-label', codex ? 'Callback URL' : 'Authorization code');
+  $('login-code').placeholder = codex ? 'http://127.0.0.1:1455/auth/callback?code=…' : 'Paste the code from the browser';
+  $('login-steps').replaceChildren(...(codex ? [
+    'Open this link in a browser where you can sign in to the ChatGPT account whose plan should be used.',
+    'After sign-in the browser goes to a 127.0.0.1:1455 page that does not load. That is expected.',
+    'Copy the full address from the browser’s address bar and paste it below. It is a one-time secret: paste it only here.',
+  ] : [
+    'Open this link in a browser where you can sign in to the desired Anthropic account.',
+    'Authorize access, then copy the code shown by the provider and paste it below.',
+  ]).map(step => element('li', step)));
   text('login-title', `Connect ${account.display_name}`); text('login-state', 'Starting login…'); text('login-error', ''); text('close-login', 'Cancel login');
   $('login-dialog').showModal();
   // Track initialization too, so closing the dialog cancels a late POST response.
@@ -412,7 +441,7 @@ function renderTokens(project) {
   if (!state.tokens.length) emptyRow('token-rows', 6, 'No managed credentials yet. Issue a token for this project.');
   for (const token of state.tokens) {
     const expired = token.expiresAt && new Date(token.expiresAt) <= new Date();
-    const kind = token.exchange_only ? 'Vertex workload key' : token.token_type === 'maas' ? (token.ephemeral ? 'MaaS · ephemeral' : 'MaaS API key') : token.mock_adc ? 'Legacy combined key' : 'Anthropic API key';
+    const kind = token.exchange_only ? 'Vertex workload key' : token.token_type === 'openai' ? 'OpenAI API key' : token.token_type === 'maas' ? (token.ephemeral ? 'MaaS · ephemeral' : 'MaaS API key') : token.mock_adc ? 'Legacy combined key' : 'Anthropic API key';
     const grants = [token.catalog_models ? 'Messages catalog' : null, token.vertex_catalog_models ? 'Vertex catalog' : null, ...(token.models || [])].filter(Boolean);
     const row = element('tr'); const actions = element('div', undefined, 'actions');
     actions.append(button('Edit grants', () => tokenEditor(token)), button('Rotate', () => confirmAction('Rotate token?', 'The current key and its outstanding Google tokens will stop working. Save the replacement when it is shown. Its expiration stays the same.', 'Rotate token', async () => { const result = await api(tokenPath(project.project_id, token.key_id) + '/rotate', 'POST'); showSecret(result); await loadTokens(); })), button('Revoke', () => confirmAction('Revoke token?', `Permanently revoke ${token.name || token.client_id}? Requests using this key or its Google tokens will be rejected.`, 'Revoke token', async () => { await api(tokenPath(project.project_id, token.key_id), 'DELETE'); await loadTokens(); await refreshTelemetryScopes(); notice('Token revoked.'); }), 'danger-text'));
@@ -427,7 +456,7 @@ function projectProfiles(project) {
   return routingProfiles(projectRouting(project)).map(id => state.profiles.find(p => p.profile_id === id)).filter(Boolean);
 }
 function providerName(project) {
-  return projectProfiles(project).map(profile => profile.provider === 'enmaas' ? 'EnMaaS' : profile.provider === 'vertex' ? 'Vertex' : profile.backend === 'mock' ? 'Development simulator' : 'Anthropic').filter((name, i, all) => all.indexOf(name) === i).join(' + ') || 'No available upstream';
+  return projectProfiles(project).map(profile => profile.provider === 'enmaas' ? 'EnMaaS' : profile.provider === 'vertex' ? 'Vertex' : profile.provider === 'openai-codex' ? 'OpenAI Codex' : profile.backend === 'mock' ? 'Development simulator' : 'Anthropic').filter((name, i, all) => all.indexOf(name) === i).join(' + ') || 'No available upstream';
 }
 
 function tokenAuthFlow(vertex) {
@@ -487,7 +516,7 @@ async function saveToken() {
     data.token_type = 'maas'; data.ephemeral = $('token-ephemeral').checked;
     if ($('token-name').value.trim()) data.name = $('token-name').value.trim();
     if ($('token-expiry').value.trim()) data.expiresIn = $('token-expiry').value.trim();
-  }
+  } else if (!state.editingToken && $('token-type').value === 'openai') data.token_type = 'openai';
   const path = state.editingToken ? tokenPath(state.tokenFormProject, state.editingToken.key_id) : `/projects/${encodeURIComponent(state.tokenFormProject)}/credentials`;
   const result = await api(path, state.editingToken ? 'PUT' : 'POST', data);
   $('token-dialog').close();
@@ -617,7 +646,29 @@ function renderInventory() {
     row.append(cell(model), cell(name), cell(limits), cell(access));
     $('models-rows').append(row);
   }
+  modelLastToggle = null; syncModelsAll();
 }
+const enabledBoxes = () => [...$('models-rows').querySelectorAll('[data-field="enabled"]')];
+let modelLastToggle = null;
+function syncModelsAll() {
+  const boxes = enabledBoxes(), on = boxes.filter(b => b.checked).length, all = $('models-all');
+  all.checked = boxes.length > 0 && on === boxes.length; all.indeterminate = on > 0 && on < boxes.length; all.disabled = !boxes.length;
+  $('models-enable-all').disabled = !boxes.length || on === boxes.length; $('models-disable-all').disabled = on === 0;
+  text('models-count', boxes.length ? `${number(on)} of ${number(boxes.length)} models enabled${on === 0 ? ' · this account allows no models' : ''}` : 'No models yet. Refresh discovery or register a model ID.');
+}
+const setAllModels = on => { for (const box of enabledBoxes()) box.checked = on; modelLastToggle = null; syncModelsAll(); };
+$('models-all').addEventListener('change', event => setAllModels(event.target.checked));
+$('models-enable-all').addEventListener('click', () => setAllModels(true));
+$('models-disable-all').addEventListener('click', () => setAllModels(false));
+$('models-rows').addEventListener('click', event => {
+  const box = event.target.closest?.('[data-field="enabled"]'); if (!box) return;
+  const boxes = enabledBoxes(), index = boxes.indexOf(box);
+  if (event.shiftKey && modelLastToggle !== null && modelLastToggle < boxes.length) {
+    const [from, to] = [Math.min(modelLastToggle, index), Math.max(modelLastToggle, index)];
+    for (let i = from; i <= to; i++) boxes[i].checked = box.checked;
+  }
+  modelLastToggle = index; syncModelsAll();
+});
 async function modelsEditor(profile) {
   modelEditor = { profile, inventory: await api(inventoryPath(profile)) }; text('models-error', ''); renderInventory();
   const vertex = state.profiles.find(p => p.profile_id === profile)?.provider === 'vertex';
@@ -813,3 +864,4 @@ async function projectModelPreview() {
   text('project-model-effective', result.items.map(m => `${m.id} → ${m.upstream_profile || 'unrouted'}: ${m.reason || 'policy permits'}`).join('\n'));
 }
 for (const id of ['project-model-mode', 'project-model-allowed', 'project-model-blocked']) $(id).addEventListener('change', () => task(null, projectModelPreview, 'project-form-error'));
+$('account-provider').addEventListener('change', () => { $('account-codex-note').hidden = $('account-provider').value !== 'openai-codex'; });
