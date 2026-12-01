@@ -1,5 +1,11 @@
 # Model Relay work index
 
+## CC-127
+
+- [Standalone m720q VM](tasks/current/cc-127-model-relay-ops.md): created at
+  192.168.1.21; handoff to CC-123 as sole owner. Tailscale/admin setup complete;
+  remaining acceptance checks tracked in the task. Backups excluded by user.
+
 ## Completed work
 
 - [Vertex upstream accounts](tasks/done/vertex-upstream-accounts.md): deployed
@@ -42,5 +48,5 @@ from the Breadboard root. See [AGENTS.md](../AGENTS.md).
 - [OpenAI/Codex upstream plan](plans/cc-123-openai-codex-upstream.md),
   [ADR-0003 (accepted)](decisions/ADR-0003-codex-chatgpt-upstream.md) and
   [task](tasks/current/cc-123-openai-codex-upstream.md): implemented;
-  live sign-in and Codex turn proven on model-relay-ops 2026-12-01 (local test
-  image). Push/PRs and a published release await jtanner.
+  live sign-in and Codex turn proven on model-relay-ops 2026-12-01; merged
+  (#2) and released as 2026.12.01, running on model-relay-ops.

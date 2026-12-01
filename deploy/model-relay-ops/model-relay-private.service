@@ -1,0 +1,13 @@
+[Unit]
+Description=Protect model-relay loopback listeners
+After=network-pre.target
+Before=network.target tailscaled.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/model-relay/private.nft
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

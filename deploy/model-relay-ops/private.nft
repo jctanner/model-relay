@@ -1,0 +1,9 @@
+table inet model_relay_private {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname != "lo" tcp dport { 8080, 8081, 8082 } reject with tcp reset
+        iifname != "lo" iifname != "tailscale0" tcp dport { 443, 8443 } reject with tcp reset
+        iifname != "lo" iifname != "tailscale0" ip6 saddr ::/0 tcp dport 22 reject with tcp reset
+        iifname != "lo" iifname != "tailscale0" ip saddr != 192.168.1.0/24 tcp dport 22 reject with tcp reset
+    }
+}
