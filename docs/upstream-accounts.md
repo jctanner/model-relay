@@ -105,8 +105,11 @@ Codex-routed models.
 
 The relay exposes a passthrough Codex surface on the inference listener:
 `POST /codex/responses` (SSE) and `GET /codex/models` (Codex catalog format,
-filtered by routing, project policy and token grants). Configure Codex with a
-custom provider and a relay token:
+filtered by routing, project policy and token grants). Issue an **OpenAI API
+key** token for the project (`token_type: "openai"`). It authenticates exactly
+like an Anthropic API key; the type is a label, the project's routing picks the
+upstream, and it can never become a Google token-exchange key. Configure Codex with
+a custom provider:
 
 ```toml
 # $CODEX_HOME/config.toml

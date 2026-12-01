@@ -175,7 +175,7 @@
       <div class="dialog-heading"><div><p class="eyebrow">CREDENTIAL</p><h2 id="token-dialog-title">Issue token</h2></div><button class="icon-button" type="button" data-close="token-dialog" aria-label="Close token editor">×</button></div>
       <label>Project<select id="token-form-project"></select><span class="hint">Choose the project whose upstream accounts and model routes this token will use.</span></label>
       <div id="token-issue-fields">
-        <label>Token type<select id="token-type"><option value="maas">MaaS API key · expiring</option><option value="anthropic">Relay API key · Anthropic &amp; Codex clients</option><option value="vertex">Vertex workload key</option></select></label>
+        <label>Token type<select id="token-type"><option value="maas">MaaS API key · expiring</option><option value="anthropic">Anthropic API key</option><option value="openai">OpenAI API key · Codex clients</option><option value="vertex">Vertex workload key</option></select></label>
         <div id="maas-fields"><label>Name<input id="token-name" maxlength="200" placeholder="Nightly batch"></label><div class="form-grid"><label>Expires in<input id="token-expiry" placeholder="90d" maxlength="32"></label><label class="checkbox align-end"><input id="token-ephemeral" type="checkbox"> Ephemeral · max 1 hour</label></div></div>
       </div>
       <label>Client ID<input id="token-client" required maxlength="128" pattern="[A-Za-z0-9._\-]+" placeholder="alpha-agent"></label>

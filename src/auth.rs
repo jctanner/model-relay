@@ -38,6 +38,9 @@ pub struct Key {
     /// The raw key may only acquire Google tokens; inference requires a token.
     #[serde(default)]
     pub exchange_only: bool,
+    /// Console label for the client family ("openai"); authentication is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_api: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -268,6 +271,7 @@ mod tests {
                 vertex_catalog_models: false,
                 mock_adc: false,
                 exchange_only: false,
+                client_api: None,
             }],
         };
         let mut headers = HeaderMap::new();
@@ -325,6 +329,7 @@ mod tests {
             vertex_catalog_models: false,
             mock_adc: false,
             exchange_only: false,
+            client_api: None,
         };
         let registry = Registry { keys: vec![key] };
         let mut headers = HeaderMap::new();

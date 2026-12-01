@@ -441,7 +441,7 @@ function renderTokens(project) {
   if (!state.tokens.length) emptyRow('token-rows', 6, 'No managed credentials yet. Issue a token for this project.');
   for (const token of state.tokens) {
     const expired = token.expiresAt && new Date(token.expiresAt) <= new Date();
-    const kind = token.exchange_only ? 'Vertex workload key' : token.token_type === 'maas' ? (token.ephemeral ? 'MaaS · ephemeral' : 'MaaS API key') : token.mock_adc ? 'Legacy combined key' : 'Anthropic API key';
+    const kind = token.exchange_only ? 'Vertex workload key' : token.token_type === 'openai' ? 'OpenAI API key' : token.token_type === 'maas' ? (token.ephemeral ? 'MaaS · ephemeral' : 'MaaS API key') : token.mock_adc ? 'Legacy combined key' : 'Anthropic API key';
     const grants = [token.catalog_models ? 'Messages catalog' : null, token.vertex_catalog_models ? 'Vertex catalog' : null, ...(token.models || [])].filter(Boolean);
     const row = element('tr'); const actions = element('div', undefined, 'actions');
     actions.append(button('Edit grants', () => tokenEditor(token)), button('Rotate', () => confirmAction('Rotate token?', 'The current key and its outstanding Google tokens will stop working. Save the replacement when it is shown. Its expiration stays the same.', 'Rotate token', async () => { const result = await api(tokenPath(project.project_id, token.key_id) + '/rotate', 'POST'); showSecret(result); await loadTokens(); })), button('Revoke', () => confirmAction('Revoke token?', `Permanently revoke ${token.name || token.client_id}? Requests using this key or its Google tokens will be rejected.`, 'Revoke token', async () => { await api(tokenPath(project.project_id, token.key_id), 'DELETE'); await loadTokens(); await refreshTelemetryScopes(); notice('Token revoked.'); }), 'danger-text'));
@@ -516,7 +516,7 @@ async function saveToken() {
     data.token_type = 'maas'; data.ephemeral = $('token-ephemeral').checked;
     if ($('token-name').value.trim()) data.name = $('token-name').value.trim();
     if ($('token-expiry').value.trim()) data.expiresIn = $('token-expiry').value.trim();
-  }
+  } else if (!state.editingToken && $('token-type').value === 'openai') data.token_type = 'openai';
   const path = state.editingToken ? tokenPath(state.tokenFormProject, state.editingToken.key_id) : `/projects/${encodeURIComponent(state.tokenFormProject)}/credentials`;
   const result = await api(path, state.editingToken ? 'PUT' : 'POST', data);
   $('token-dialog').close();

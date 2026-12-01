@@ -422,9 +422,13 @@ impl CredentialInput {
         if self
             .token_type
             .as_deref()
-            .is_some_and(|kind| kind != "maas")
+            .is_some_and(|kind| kind != "maas" && kind != "openai")
         {
-            return Err(ApiError::bad("token_type must be maas"));
+            return Err(ApiError::bad("token_type must be maas or openai"));
+        }
+        let openai = self.token_type.as_deref() == Some("openai");
+        if openai && (self.mock_adc || self.exchange_only) {
+            return Err(ApiError::bad("OpenAI keys cannot exchange Google tokens"));
         }
         if self.client_id.is_empty()
             || self.client_id.len() > 128
@@ -469,6 +473,7 @@ impl CredentialInput {
             vertex_catalog_models: self.vertex_catalog_models,
             mock_adc: self.mock_adc,
             exchange_only: self.exchange_only,
+            client_api: openai.then(|| "openai".to_owned()),
         })
     }
 }
@@ -476,6 +481,9 @@ fn public_key(key: &auth::Key) -> Value {
     let mut value = json!(key);
     let fields = value.as_object_mut().unwrap();
     fields.remove("sha256");
+    if fields.remove("client_api").is_some() {
+        fields.insert("token_type".into(), json!("openai"));
+    }
     if let Some(expires_at_ms) = key.expires_at_ms {
         fields.remove("expires_at_ms");
         fields.insert("token_type".into(), json!("maas"));
@@ -557,7 +565,7 @@ async fn telemetry_keys(
         let mut keys = BTreeMap::new();
         for key in registry.keys.into_iter().filter(|key| key.key_id > after) {
             // Never serialize the verifier or secret into this read-only inventory.
-            let kind = if key.exchange_only { "vertex" } else if key.expires_at_ms.is_some() { "maas" } else if key.mock_adc { "legacy" } else { "anthropic" };
+            let kind = if key.exchange_only { "vertex" } else if key.expires_at_ms.is_some() { "maas" } else if key.client_api.is_some() { "openai" } else if key.mock_adc { "legacy" } else { "anthropic" };
             keys.insert(key.key_id.clone(), json!({
                 "project_id":project,"key_id":key.key_id,"client_id":key.client_id,
                 "name":key.name,"token_type":kind,"expires_at_ms":key.expires_at_ms,
@@ -725,7 +733,11 @@ async fn update_credential(
             if input.blocked_models.is_none() {
                 input.blocked_models = Some(old.blocked_models);
             }
-            let key = input.key(
+            let client_api = old.client_api.clone();
+            if client_api.is_some() && (input.mock_adc || input.exchange_only) {
+                return Err(ApiError::bad("OpenAI keys cannot exchange Google tokens"));
+            }
+            let mut key = input.key(
                 project,
                 id.clone(),
                 old.sha256,
@@ -733,6 +745,8 @@ async fn update_credential(
                 old.ephemeral,
                 old.name,
             )?;
+            // The token type is fixed at issue; grant edits do not resend it.
+            key.client_api = client_api;
             sql(c.execute(
                 "UPDATE project_credentials SET payload=?2 WHERE key_id=?1",
                 params![id, encode(&key)],

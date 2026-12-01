@@ -2268,9 +2268,20 @@ mod tests {
         );
 
         assert_eq!(call(&router,"POST","/api/private/v1/projects","admin",Some(json!({"project_id":"codex-p","display_name":"Codex project","upstream_profile":"codex-a"}))).await.0, StatusCode::CREATED);
-        let (status, issued) = call(&router, "POST", "/api/private/v1/projects/codex-p/credentials", "admin", Some(json!({"client_id":"codex-cli","models":[],"backends":["openai"],"catalog_models":true}))).await;
+        let (status, issued) = call(&router, "POST", "/api/private/v1/projects/codex-p/credentials", "admin", Some(json!({"client_id":"codex-cli","token_type":"openai","models":[],"backends":["openai"],"catalog_models":true}))).await;
         assert_eq!(status, StatusCode::CREATED, "{issued}");
+        assert_eq!(issued["token_type"], "openai");
+        assert!(issued.get("client_api").is_none());
         let key = issued["api_key"].as_str().unwrap().to_owned();
+        let key_id = issued["key_id"].as_str().unwrap().to_owned();
+        // OpenAI keys cannot become Google token-exchange keys, at issue or on edit.
+        assert_eq!(call(&router, "POST", "/api/private/v1/projects/codex-p/credentials", "admin", Some(json!({"client_id":"bad","token_type":"openai","models":[],"backends":["openai"],"mock_adc":true}))).await.0, StatusCode::BAD_REQUEST);
+        let path = format!("/api/private/v1/projects/codex-p/credentials/{key_id}");
+        assert_eq!(call(&router, "PUT", &path, "admin", Some(json!({"client_id":"codex-cli","models":[],"backends":["openai"],"mock_adc":true,"exchange_only":true}))).await.0, StatusCode::BAD_REQUEST);
+        // A grant edit (which does not resend token_type) keeps the type.
+        let (status, edited) = call(&router, "PUT", &path, "admin", Some(json!({"client_id":"codex-cli","models":[],"backends":["openai"],"catalog_models":true}))).await;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+        assert_eq!(edited["token_type"], "openai");
 
         let inference = crate::inference(app.clone());
         let send = |model: &str, extra: Option<(&str, &str)>| {
