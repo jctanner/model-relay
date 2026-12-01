@@ -2330,14 +2330,16 @@ mod tests {
         // Anthropic surfaces never serve or list Codex-routed models.
         let messages = inference.clone().oneshot(Request::post("/v1/messages").header("authorization", format!("Bearer {key}")).header("anthropic-version","2023-06-01").body(Body::from(json!({"model":"gpt-fixture","max_tokens":5,"messages":[{"role":"user","content":"x"}]}).to_string())).unwrap()).await.unwrap();
         assert_eq!(messages.status(), StatusCode::BAD_REQUEST);
+        let hidden = inference
+            .clone()
+            .oneshot(send("gpt-hidden", None))
+            .await
+            .unwrap();
+        assert_eq!(hidden.status(), StatusCode::FORBIDDEN);
+        // The rejection log names the failed check without exposing anything secret.
         assert_eq!(
-            inference
-                .clone()
-                .oneshot(send("gpt-hidden", None))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::FORBIDDEN
+            hidden.extensions().get::<crate::Denial>().map(|d| d.0),
+            Some("upstream_model_not_enabled")
         );
         assert_eq!(
             inference

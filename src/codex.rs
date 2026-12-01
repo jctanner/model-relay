@@ -813,8 +813,10 @@ pub(crate) async fn responses(
             .ok_or_else(|| ApiError::bad("Expected boolean stream"))?,
     };
     let (app, key, identity) = crate::projects::authenticate_model(app, &headers, &model).await?;
-    if !crate::models::permitted(&app, &key, &model) {
-        return Err(denied());
+    if let Some(reason) = crate::models::denial_reason(&app, &key, &model) {
+        let mut response = denied().into_response();
+        response.extensions_mut().insert(crate::Denial(reason));
+        return Ok(response);
     }
     let Backend::Codex(codex) = &app.backend else {
         return Err(ApiError(

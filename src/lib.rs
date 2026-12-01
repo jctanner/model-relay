@@ -116,6 +116,10 @@ pub fn inference(app: App) -> Router {
         .with_state(app)
 }
 
+/// A fixed, non-secret reason attached to a refused response for the rejection log.
+#[derive(Clone, Copy)]
+pub(crate) struct Denial(pub &'static str);
+
 async fn log_rejection(request: axum::extract::Request, next: Next) -> Response {
     let start = Instant::now();
     let mut response = next.run(request).await;
@@ -126,7 +130,8 @@ async fn log_rejection(request: axum::extract::Request, next: Next) -> Response 
         logging::emit(
             "warn",
             "request_rejected",
-            json!({"request_id":id,"http_status":response.status().as_u16(),"latency_ms":start.elapsed().as_millis() as u64}),
+            json!({"request_id":id,"http_status":response.status().as_u16(),"latency_ms":start.elapsed().as_millis() as u64,
+                "reason":response.extensions().get::<Denial>().map(|d| d.0)}),
         );
         response
             .headers_mut()
