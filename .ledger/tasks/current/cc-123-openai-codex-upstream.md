@@ -96,3 +96,12 @@ then the live ChatGPT sign-in (paste-back) and one live Codex CLI turn. See [pla
   holding relay, unit and release changes until the Codex live test finishes.
   Its Anthropic upstream and Haiku test follow on the same relay. The final report
   must state the VM's release and whether the unpublished-image exception remains.
+- 2026-12-01 live findings and fixes. jtanner's Codex sign-in succeeded
+  (`personal-openai`; `chatgpt_plan`, no API-key field, 0600). The console briefly
+  showed a JSON parse error because the code POST returns an empty 202 (an existing
+  bug, fixed in `3353c12`). jtanner asked for an OpenAI token type: added in
+  `f151c46` (a label with the same authentication as the Anthropic key; never
+  token-exchange; kept across grant edits; revoke such keys before rolling back to
+  a pre-`f151c46` binary). Redeployed as release
+  `2026.11.30-cc123-f151c46` (`localhost/model-relay:cc123-f151c46`, image ID
+  `fef8aca69cd0…`). The earlier `2026.11.30-cc123-5ba5c90` and `2026.11.15` are kept.
