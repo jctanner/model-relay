@@ -33,6 +33,7 @@ dialog{border:1px solid var(--border);border-radius:14px;padding:27px;width:480p
 .model-limits input { margin-top:3px; }
 .model-access { display:flex; flex-wrap:wrap; gap:8px 12px; }
 .model-access label { display:inline-flex; align-items:center; gap:6px; margin:0; font-size:12px; font-weight:400; }
+.model-all { display:inline-flex; align-items:center; gap:6px; margin:0; font:inherit; white-space:nowrap; }
 #models-dialog input[type="checkbox"] { width:16px; height:16px; min-height:0; padding:0; margin:0; flex:none; accent-color:var(--accent); }
 #manual-model-form { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:12px; margin-top:16px; }
 #manual-model-form label { margin:0; }

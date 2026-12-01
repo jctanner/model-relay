@@ -646,7 +646,29 @@ function renderInventory() {
     row.append(cell(model), cell(name), cell(limits), cell(access));
     $('models-rows').append(row);
   }
+  modelLastToggle = null; syncModelsAll();
 }
+const enabledBoxes = () => [...$('models-rows').querySelectorAll('[data-field="enabled"]')];
+let modelLastToggle = null;
+function syncModelsAll() {
+  const boxes = enabledBoxes(), on = boxes.filter(b => b.checked).length, all = $('models-all');
+  all.checked = boxes.length > 0 && on === boxes.length; all.indeterminate = on > 0 && on < boxes.length; all.disabled = !boxes.length;
+  $('models-enable-all').disabled = !boxes.length || on === boxes.length; $('models-disable-all').disabled = on === 0;
+  text('models-count', boxes.length ? `${number(on)} of ${number(boxes.length)} models enabled${on === 0 ? ' · this account allows no models' : ''}` : 'No models yet. Refresh discovery or register a model ID.');
+}
+const setAllModels = on => { for (const box of enabledBoxes()) box.checked = on; modelLastToggle = null; syncModelsAll(); };
+$('models-all').addEventListener('change', event => setAllModels(event.target.checked));
+$('models-enable-all').addEventListener('click', () => setAllModels(true));
+$('models-disable-all').addEventListener('click', () => setAllModels(false));
+$('models-rows').addEventListener('click', event => {
+  const box = event.target.closest?.('[data-field="enabled"]'); if (!box) return;
+  const boxes = enabledBoxes(), index = boxes.indexOf(box);
+  if (event.shiftKey && modelLastToggle !== null && modelLastToggle < boxes.length) {
+    const [from, to] = [Math.min(modelLastToggle, index), Math.max(modelLastToggle, index)];
+    for (let i = from; i <= to; i++) boxes[i].checked = box.checked;
+  }
+  modelLastToggle = index; syncModelsAll();
+});
 async function modelsEditor(profile) {
   modelEditor = { profile, inventory: await api(inventoryPath(profile)) }; text('models-error', ''); renderInventory();
   const vertex = state.profiles.find(p => p.profile_id === profile)?.provider === 'vertex';
