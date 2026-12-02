@@ -114,6 +114,18 @@ fn observe(life: &mut Lifecycle, value: &Value, sequence: u32, source: &'static 
     life.store.request(&life.record);
 }
 
+/// The Vertex body `anthropic_version` for a Messages client's API version.
+/// Vertex names the original version `vertex-2023-10-16` (and rejects
+/// `2023-06-01` there); later dated versions keep their own name. Vertex also
+/// rejects a body and header that name different versions, so the header
+/// carries the client's value alongside.
+fn vertex_body_version(version: Option<&str>) -> &str {
+    match version {
+        None | Some("2023-06-01") => "vertex-2023-10-16",
+        Some(version) => version,
+    }
+}
+
 pub(crate) async fn forward(
     upstream: &Upstream,
     mut life: Lifecycle,
@@ -564,11 +576,9 @@ impl Upstream {
         };
         let url = if let Some(auth) = vertex {
             let model = crate::vertex::model_id(model)?;
-            // Vertex reads the API version from the body and rejects a header
-            // naming a different one, so the client's version goes in both.
             payload.insert(
                 "anthropic_version".into(),
-                json!(version.unwrap_or("vertex-2023-10-16")),
+                json!(vertex_body_version(version)),
             );
             let (model, operation) = if counting {
                 payload.insert("model".into(), json!(model));
@@ -615,6 +625,16 @@ impl Upstream {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vertex_body_version_maps_only_the_original_version() {
+        assert_eq!(super::vertex_body_version(None), "vertex-2023-10-16");
+        assert_eq!(
+            super::vertex_body_version(Some("2023-06-01")),
+            "vertex-2023-10-16"
+        );
+        assert_eq!(super::vertex_body_version(Some("2026-10-21")), "2026-10-21");
+    }
+
     use super::*;
     #[test]
     fn real_credentials_require_an_explicit_https_origin() {
