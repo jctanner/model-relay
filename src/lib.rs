@@ -418,7 +418,14 @@ async fn execute(
     if beta.is_some_and(|value| value.len() > 4096) {
         return Err(ApiError::bad("Beta header too long"));
     }
-    let version = anthropic_version(&headers)?;
+    // Messages clients choose their API version and it is forwarded as sent.
+    // Vertex-interface clients carry theirs in the body (vertex-2023-10-16),
+    // which is forwarded unchanged instead.
+    let version = if client_api == "anthropic" {
+        anthropic_version(&headers)?
+    } else {
+        None
+    };
     let mut lifecycle = Lifecycle::new(app.store.clone(), record);
     if let backend::Backend::Anthropic(upstream) = &app.backend {
         let id = lifecycle.record.request_id.clone();

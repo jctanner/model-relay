@@ -617,8 +617,18 @@ pub(crate) mod tests {
                 assert!(headers.get("x-api-key").is_none());
                 assert!(headers.get("x-extra-sensitive").is_none());
                 assert_eq!(headers["anthropic-beta"], "fixture-beta");
-                assert_eq!(headers["anthropic-version"], "2026-10-21");
-                assert_eq!(body["anthropic_version"], "vertex-2023-10-16");
+                // A Messages client's version reaches Vertex in the header and
+                // the body alike (Vertex rejects the two disagreeing); a
+                // Vertex-interface client's body version is kept as sent.
+                let pair = (
+                    headers["anthropic-version"].to_str().unwrap().to_owned(),
+                    body["anthropic_version"].as_str().unwrap().to_owned(),
+                );
+                assert!(
+                    pair == ("2026-10-21".into(), "2026-10-21".into())
+                        || pair == ("2023-06-01".into(), "vertex-2023-10-16".into()),
+                    "{pair:?}"
+                );
                 assert!(uri.path().starts_with("/v1/projects/real-vertex-project/locations/global/"));
                 captured.lock().await.push((uri.path().to_owned(), body.clone()));
                 if uri.path().ends_with("count-tokens:rawPredict") {
@@ -766,6 +776,20 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(requests.lock().await.len(), 6);
+        let versions: Vec<_> = requests
+            .lock()
+            .await
+            .iter()
+            .map(|(_, body)| body["anthropic_version"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(versions.iter().filter(|v| *v == "2026-10-21").count(), 3);
+        assert_eq!(
+            versions
+                .iter()
+                .filter(|v| *v == "vertex-2023-10-16")
+                .count(),
+            3
+        );
         for (path, _) in requests.lock().await.iter() {
             assert!(!path.contains("vertex-client-test"));
         }

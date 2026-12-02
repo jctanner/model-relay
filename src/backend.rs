@@ -564,7 +564,12 @@ impl Upstream {
         };
         let url = if let Some(auth) = vertex {
             let model = crate::vertex::model_id(model)?;
-            payload.insert("anthropic_version".into(), json!("vertex-2023-10-16"));
+            // Vertex reads the API version from the body and rejects a header
+            // naming a different one, so the client's version goes in both.
+            payload.insert(
+                "anthropic_version".into(),
+                json!(version.unwrap_or("vertex-2023-10-16")),
+            );
             let (model, operation) = if counting {
                 payload.insert("model".into(), json!(model));
                 ("count-tokens".to_owned(), "rawPredict")
