@@ -206,6 +206,9 @@ fn upstream_id(id: &str) -> String {
         Some((base, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => {
             format!("{base}-{date}")
         }
+        // Vertex's `@default` names a model's current version, which is the
+        // base ID (OpenCode and the AI SDK use it for every Vertex model).
+        Some((base, "default")) => base.into(),
         _ => id.into(),
     }
 }
@@ -458,6 +461,19 @@ pub async fn detail(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vertex_default_version_alias_is_the_base_model() {
+        assert_eq!(
+            super::upstream_id("claude-opus-4-6@default"),
+            "claude-opus-4-6"
+        );
+        assert_eq!(
+            super::upstream_id("claude-haiku-4-5@20251001"),
+            "claude-haiku-4-5-20251001"
+        );
+        assert_eq!(super::upstream_id("claude-sonnet-4-6"), "claude-sonnet-4-6");
+    }
+
     use super::*;
 
     #[tokio::test]
