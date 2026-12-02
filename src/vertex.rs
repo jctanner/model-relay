@@ -617,6 +617,7 @@ pub(crate) mod tests {
                 assert!(headers.get("x-api-key").is_none());
                 assert!(headers.get("x-extra-sensitive").is_none());
                 assert_eq!(headers["anthropic-beta"], "fixture-beta");
+                assert_eq!(headers["anthropic-version"], "2026-10-21");
                 assert_eq!(body["anthropic_version"], "vertex-2023-10-16");
                 assert!(uri.path().starts_with("/v1/projects/real-vertex-project/locations/global/"));
                 captured.lock().await.push((uri.path().to_owned(), body.clone()));
@@ -675,7 +676,7 @@ pub(crate) mod tests {
                 .oneshot(
                     Request::post(path)
                         .header("authorization", format!("Bearer {key}"))
-                        .header("anthropic-version", "2023-06-01")
+                        .header("anthropic-version", "2026-10-21")
                         .header("content-type", "application/json")
                         .header("anthropic-beta", "fixture-beta")
                         .header("x-extra-sensitive", "must-never-forward")

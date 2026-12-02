@@ -121,10 +121,18 @@ pub(crate) async fn forward(
     counting: bool,
     streaming: bool,
     beta: Option<&str>,
+    version: Option<&str>,
 ) -> Result<Response, ApiError> {
     life.record.usage_source = "upstream usage not yet observed".into();
     let mut response = match upstream
-        .send(body, &life.record.resolved_model, counting, streaming, beta)
+        .send(
+            body,
+            &life.record.resolved_model,
+            counting,
+            streaming,
+            beta,
+            version,
+        )
         .await
     {
         Ok(response) => response,
@@ -418,6 +426,7 @@ impl Upstream {
                     self.client.get(url).query(&[("limit", "1000")]),
                     &token,
                     None,
+                    None,
                 )
                 .send()
                 .await
@@ -480,16 +489,22 @@ impl Upstream {
         request: reqwest::RequestBuilder,
         token: &str,
         beta: Option<&str>,
+        version: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let request = if self.provider == "enmaas" {
             request.header("x-api-key", token)
         } else {
             request.bearer_auth(token)
         };
-        let mut request = request.header("anthropic-version", "2023-06-01").header(
-            "user-agent",
-            concat!("vertex-shim/", env!("CARGO_PKG_VERSION")),
-        );
+        // The client's API version passes through unchanged. Requests that
+        // carry none (catalog reads, Vertex-interface clients) use the
+        // original Messages API version.
+        let mut request = request
+            .header("anthropic-version", version.unwrap_or("2023-06-01"))
+            .header(
+                "user-agent",
+                concat!("vertex-shim/", env!("CARGO_PKG_VERSION")),
+            );
         if self.provider == "enmaas" {
             return request;
         }
@@ -514,6 +529,7 @@ impl Upstream {
         counting: bool,
         streaming: bool,
         beta: Option<&str>,
+        version: Option<&str>,
     ) -> Result<reqwest::Response, ApiError> {
         let (token, vertex) = match &self.credentials {
             Credentials::Vertex(credentials) => {
@@ -573,7 +589,7 @@ impl Upstream {
         };
         // Construct outbound headers from scratch. Client/admin credentials,
         // arbitrary custom headers and client Google auth never enter this request.
-        let request = self.authenticated(self.client.post(url).json(&body), &token, beta);
+        let request = self.authenticated(self.client.post(url).json(&body), &token, beta, version);
         request.send().await.map_err(|error| {
             if error.is_timeout() {
                 ApiError(

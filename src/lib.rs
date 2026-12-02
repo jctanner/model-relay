@@ -241,12 +241,10 @@ async fn anthropic(
     bytes: axum::body::Bytes,
     counting: bool,
 ) -> Result<Response, ApiError> {
-    if headers
-        .get("anthropic-version")
-        .and_then(|h| h.to_str().ok())
-        != Some("2023-06-01")
-    {
-        return Err(ApiError::bad("Expected anthropic-version 2023-06-01"));
+    // Any well-formed API version is accepted and forwarded unchanged; the
+    // upstream decides what it supports.
+    if anthropic_version(&headers)?.is_none() {
+        return Err(ApiError::bad("Expected anthropic-version header"));
     }
     let body: Value =
         serde_json::from_slice(&bytes).map_err(|_| ApiError::bad("Invalid JSON body"))?;
@@ -302,6 +300,27 @@ async fn anthropic(
         },
     };
     execute(app, headers, bytes.len(), body, spec).await
+}
+
+/// The client's `anthropic-version` header, when present and well formed
+/// (`YYYY-MM-DD`). It is forwarded to the upstream as sent.
+fn anthropic_version(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
+    let Some(value) = headers.get("anthropic-version") else {
+        return Ok(None);
+    };
+    let value = value
+        .to_str()
+        .map_err(|_| ApiError::bad("Invalid anthropic-version header"))?;
+    let bytes = value.as_bytes();
+    let dated = bytes.len() == 10
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            4 | 7 => *b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+    if !dated {
+        return Err(ApiError::bad("Invalid anthropic-version header"));
+    }
+    Ok(Some(value))
 }
 
 struct InferenceSpec {
@@ -399,13 +418,21 @@ async fn execute(
     if beta.is_some_and(|value| value.len() > 4096) {
         return Err(ApiError::bad("Beta header too long"));
     }
+    let version = anthropic_version(&headers)?;
     let mut lifecycle = Lifecycle::new(app.store.clone(), record);
     if let backend::Backend::Anthropic(upstream) = &app.backend {
         let id = lifecycle.record.request_id.clone();
-        let mut response =
-            backend::forward(upstream, lifecycle, body.clone(), counting, streaming, beta)
-                .await
-                .unwrap_or_else(IntoResponse::into_response);
+        let mut response = backend::forward(
+            upstream,
+            lifecycle,
+            body.clone(),
+            counting,
+            streaming,
+            beta,
+            version,
+        )
+        .await
+        .unwrap_or_else(IntoResponse::into_response);
         response
             .headers_mut()
             .insert("x-request-id", id.parse().unwrap());
@@ -688,6 +715,19 @@ mod tests {
     use axum::{body::Body, http::Request};
     use http_body_util::BodyExt;
     use tower::ServiceExt;
+    #[test]
+    fn anthropic_version_accepts_any_dated_version_and_rejects_malformed() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(anthropic_version(&headers).unwrap(), None);
+        for value in ["2023-06-01", "2026-10-21"] {
+            headers.insert("anthropic-version", value.parse().unwrap());
+            assert_eq!(anthropic_version(&headers).unwrap(), Some(value));
+        }
+        for value in ["2023-6-01", "latest", "2023-06-01,x", "2023/06/01", ""] {
+            headers.insert("anthropic-version", value.parse().unwrap());
+            assert!(anthropic_version(&headers).is_err(), "{value} was accepted");
+        }
+    }
     #[tokio::test]
     async fn vertex_routes_auth_and_listener_separation() {
         let dir = tempfile::tempdir().unwrap();
